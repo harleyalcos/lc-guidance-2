@@ -15,6 +15,8 @@ import PendingCases from "./pages/PendingCases";
 import AccountSettings from "./pages/AccountSettings";
 import ImportReview from "./pages/ImportReview";
 import SignIn from "./pages/SignIn";
+import DatabaseRecovery, { StartupStatus } from "./pages/DatabaseRecovery";
+import IdleLock from "./components/IdleLock";
 import GuidanceAI from "./pages/GuidanceAI";
 import CaseDistribution from "./pages/CaseDistribution";
 import { AcademicYearFilterProvider } from "./context/AcademicYearFilterContext";
@@ -66,6 +68,7 @@ function App() {
   useDialogAccessibility();
   const [startupError, setStartupError] = useState<unknown>(null);
   const [startupAttempt, setStartupAttempt] = useState(0);
+  const [damagedStatus, setDamagedStatus] = useState<StartupStatus | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isSetupComplete, setIsSetupComplete] = useState<boolean | null>(null);
 
@@ -93,8 +96,14 @@ function App() {
   useEffect(() => {
     let cancelled = false;
     setStartupError(null);
-    invoke("sign_out").then(() => invoke<boolean>("check_setup_complete"))
-      .then((complete) => { if (!cancelled) setIsSetupComplete(Boolean(complete)); })
+    invoke<StartupStatus | null>("get_startup_status")
+      .then(async (status) => {
+        if (status && !status.problem.damaged) throw status.problem.detail;
+        if (status) { if (!cancelled) setDamagedStatus(status); return; }
+        await invoke("sign_out");
+        const complete = await invoke<boolean>("check_setup_complete");
+        if (!cancelled) { setDamagedStatus(null); setIsSetupComplete(Boolean(complete)); }
+      })
       .catch((error) => { if (!cancelled) setStartupError(error ?? "Unknown startup error"); });
     return () => { cancelled = true; };
   }, [startupAttempt]);
@@ -103,7 +112,7 @@ function App() {
     const friendly = describeError(startupError, {
       title: "Unable to open the guidance database",
       message: "The app could not read its database while starting up.",
-      guidance: "Click Retry. If it still fails, restart the computer. Keep your database and backup folders — do not delete them — and contact school IT support with the technical details below.",
+      guidance: "Close the app and open it again. If it still fails, restart the computer. Keep your database and backup folders — do not delete them — and contact school IT support with the technical details below.",
     });
     return (
       <div role="alert" className="min-h-screen flex items-center justify-center p-6 bg-background text-on-surface">
@@ -128,6 +137,9 @@ function App() {
         </div>
       </div>
     );
+  }
+  if (damagedStatus) {
+    return <DatabaseRecovery status={damagedStatus} onRecovered={() => setStartupAttempt((n) => n + 1)} />;
   }
   if (isSetupComplete === null) {
     return (
@@ -154,6 +166,7 @@ function App() {
     <UpdateProvider>
       <Router>
         <AppRoutes />
+        <IdleLock />
       </Router>
     </UpdateProvider>
   );

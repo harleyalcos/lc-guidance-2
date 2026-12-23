@@ -526,28 +526,7 @@ pub fn parse_import_rows(
 
                 if let Some(prev) = found_prev {
                     import_row.is_duplicate = true;
-                    import_row.existing_case = Some(CaseRecord {
-                        id: 0,
-                        first_name: prev.first_name.clone(),
-                        last_name: prev.last_name.clone(),
-                        middle_initial: prev.middle_initial.clone(),
-                        level: prev.level.clone(),
-                        section: prev.section.clone(),
-                        date: prev.date.clone(),
-                        date_filed: prev.date_filed.clone(),
-                        adviser: prev.adviser.clone(),
-                        case: prev.case.clone(),
-                        description: prev.description.clone(),
-                        sanction: prev.sanction.clone(),
-                        progress: prev.progress.clone(),
-                        proofs: prev.proofs.clone(),
-                        students: prev.students.clone(),
-                        title: prev.title.clone(),
-                        reporting_student: String::new(),
-                        group_id: prev.group_id.clone(),
-                        update_history: String::from("[]"),
-                        school_year: prev.school_year.clone().unwrap_or_default(),
-                    });
+                    import_row.existing_case = Some(row_as_case(prev));
                 }
             }
 
@@ -590,7 +569,7 @@ pub async fn batch_import_cases(
 
     // A mandatory, distinct snapshot is never skipped by the schedule/disabled switch.
     if let Some(directory) = &state.backup_dir {
-        crate::db::backup::snapshot(&connection, directory, "safety")
+        crate::db::backup::safety_snapshot(&connection, directory)
             .map_err(|e| format!("Import stopped because the safety backup failed: {e}"))?;
     }
 
@@ -681,9 +660,9 @@ pub async fn batch_import_cases(
 }
 
 #[tauri::command]
-pub fn generate_import_template(
+pub fn generate_import_template<R: tauri::Runtime>(
     state: State<'_, DbState>,
-    app: tauri::AppHandle,
+    app: tauri::AppHandle<R>,
 ) -> Result<String, String> {
     state.require_session()?;
     use tauri::Manager;
@@ -710,11 +689,12 @@ pub fn generate_import_template(
     }
 
     let download_dir = app.path().download_dir().map_err(|e| e.to_string())?;
-    let file_path = download_dir.join("guidance_import_template.xlsx");
 
-    workbook.save(&file_path).map_err(|e| {
-        format!("The template could not be saved to {}. If a previous template is open in Excel, close it and try again. ({e})", file_path.display())
-    })?;
+    let bytes = workbook.save_to_buffer().map_err(|e| e.to_string())?;
+    let file_path = super::write_new_file(&download_dir, "guidance_import_template.xlsx", &bytes)
+        .map_err(|e| {
+            format!("The template could not be saved to {}. ({e})", download_dir.display())
+        })?;
 
     let path_str = file_path.to_string_lossy().to_string();
     let _ = app.opener().open_path(&path_str, None::<&str>);
@@ -740,17 +720,53 @@ pub async fn validate_import_rows(
 ) -> Result<Vec<ImportRow>, String> {
     state.require_session()?;
     let connection = state.connection.lock().map_err(db_error)?;
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = std::collections::HashMap::<String, CaseRecord>::new();
     for row in &mut rows {
         row.validate(&connection);
-        if !row.has_errors {
-            let key = import_row_key(row);
-            if !seen.insert(key) {
+        if row.has_errors {
+            continue;
+        }
+        match seen.entry(import_row_key(row)) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(row_as_case(row));
+            }
+            std::collections::hash_map::Entry::Occupied(entry) => {
                 row.is_duplicate = true;
+                // Keep a match from the database if there is one; it is the more useful of the two.
+                if row.existing_case.is_none() {
+                    row.existing_case = Some(entry.get().clone());
+                }
             }
         }
     }
     Ok(rows)
+}
+
+/// An earlier row of the same import, shown as the match for a repeated row. Its id is 0
+/// because it is not a saved case.
+fn row_as_case(row: &ImportRow) -> CaseRecord {
+    CaseRecord {
+        id: 0,
+        first_name: row.first_name.clone(),
+        last_name: row.last_name.clone(),
+        middle_initial: row.middle_initial.clone(),
+        level: row.level.clone(),
+        section: row.section.clone(),
+        date: row.date.clone(),
+        date_filed: row.date_filed.clone(),
+        adviser: row.adviser.clone(),
+        case: row.case.clone(),
+        description: row.description.clone(),
+        sanction: row.sanction.clone(),
+        progress: row.progress.clone(),
+        proofs: row.proofs.clone(),
+        students: row.students.clone(),
+        title: row.title.clone(),
+        reporting_student: String::new(),
+        group_id: row.group_id.clone(),
+        update_history: String::from("[]"),
+        school_year: row.school_year.clone().unwrap_or_default(),
+    }
 }
 
 fn import_row_key(row: &ImportRow) -> String {

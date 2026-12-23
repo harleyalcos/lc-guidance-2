@@ -73,6 +73,9 @@ pub struct BackupPolicy {
     pub enabled: bool,
     pub frequency: String,
     pub retention: usize,
+    /// Optional second place for every backup, such as a USB drive or OneDrive folder.
+    #[serde(default)]
+    pub copy_folder: Option<String>,
     #[serde(default)]
     pub last_error: Option<String>,
 }
@@ -82,12 +85,20 @@ impl Default for BackupPolicy {
             enabled: true,
             frequency: "Daily".into(),
             retention: 7,
+            copy_folder: None,
             last_error: None,
         }
     }
 }
 impl BackupPolicy {
     pub fn validate(&self) -> Result<(), String> {
+        if self
+            .copy_folder
+            .as_deref()
+            .is_some_and(|folder| !Path::new(folder).is_absolute())
+        {
+            return Err("Choose a folder for the second copy of your backups.".into());
+        }
         if !["Daily", "Weekly", "Monthly", "On New Record"].contains(&self.frequency.as_str())
             || !(1..=50).contains(&self.retention)
         {
@@ -166,19 +177,82 @@ pub fn snapshot(
     result
 }
 
+/// Copies made before an import, restore or reset. Only the newest few are kept.
+pub const SAFETY_RETENTION: usize = 5;
+
+pub fn safety_snapshot(
+    connection: &rusqlite::Connection,
+    backup_dir: &Path,
+) -> Result<String, String> {
+    let name = snapshot(connection, backup_dir, "safety")?;
+    // The new copy is complete; failing to tidy older ones must not stop the user's task.
+    let _ = prune(backup_dir, "backup_safety_", SAFETY_RETENTION);
+    Ok(name)
+}
+
 pub fn prune_automatic(backup_dir: &Path, retention: usize) -> Result<(), String> {
+    prune(backup_dir, "backup_auto_", retention)
+}
+
+fn prune(backup_dir: &Path, prefix: &str, retention: usize) -> Result<(), String> {
     let mut entries = std::fs::read_dir(backup_dir)
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
     entries.retain(|e| {
         e.path().is_dir()
-            && e.file_name().to_string_lossy().starts_with("backup_auto_")
+            && e.file_name().to_string_lossy().starts_with(prefix)
             && e.path().join("snapshot.db").exists()
     });
     entries.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
     for old in entries.into_iter().skip(retention) {
         std::fs::remove_dir_all(old.path()).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Copy a finished backup to the user's second folder and keep the newest
+/// `retention` automatic copies there. Manual backups are never removed.
+pub fn copy_to_second_folder(
+    backup_dir: &Path,
+    name: &str,
+    policy: &BackupPolicy,
+) -> Result<(), String> {
+    let Some(folder) = policy.copy_folder.as_deref() else {
+        return Ok(());
+    };
+    let folder = Path::new(folder);
+    if !folder.is_dir() {
+        return Err(format!(
+            "The backup was saved on this computer, but not to {}. Connect the drive or choose another folder.",
+            folder.display()
+        ));
+    }
+    let explain = |e: std::io::Error| {
+        format!("The backup was saved on this computer, but not to {}: {e}", folder.display())
+    };
+    // Copy under a temporary name so an interrupted copy never looks like a good backup.
+    let partial = folder.join(format!("{name}.partial"));
+    let copied = std::fs::copy(backup_dir.join(name).join("snapshot.db"), &partial)
+        .and_then(|_| std::fs::rename(&partial, folder.join(format!("{name}.db"))));
+    if copied.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    copied.map_err(explain)?;
+
+    let mut copies: Vec<_> = std::fs::read_dir(folder)
+        .map_err(explain)?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n.starts_with("backup_auto_") && n.ends_with(".db")
+            })
+        })
+        .collect();
+    copies.sort_by_key(|path| std::cmp::Reverse(path.file_name().map(|n| n.to_os_string())));
+    for old in copies.into_iter().skip(policy.retention) {
+        std::fs::remove_file(old).map_err(explain)?;
     }
     Ok(())
 }
@@ -210,15 +284,20 @@ pub fn scheduled(
         true
     };
     if due {
-        snapshot(connection, backup_dir, "auto")?;
+        let name = snapshot(connection, backup_dir, "auto")?;
         crate::commands::set_config(connection, "backup_last_run", &now.to_rfc3339())?;
         prune_automatic(backup_dir, config.retention)?;
+        copy_to_second_folder(backup_dir, &name, &config)?;
         crate::commands::set_config(connection, "backup_last_error", "")?;
     }
     Ok(())
 }
 
 pub fn run_scheduled(state: &super::DbState, connection: &rusqlite::Connection, new_record: bool) {
+    // Never back up the empty stand-in: it would push out the good backups.
+    if state.has_startup_problem() {
+        return;
+    }
     if let Some(dir) = &state.backup_dir {
         if let Err(error) = scheduled(connection, dir, new_record) {
             let _ = crate::commands::set_config(connection, "backup_last_error", &error);

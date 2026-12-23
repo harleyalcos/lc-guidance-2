@@ -1,3 +1,5 @@
+import { ADVISER_LIMIT, CASE_TITLE_LIMIT, CASE_TYPE_LIMIT, DESCRIPTION_LIMIT, GRADE_LEVEL_LIMIT, GRADE_LEVEL_OPTIONS, SANCTION_LIMIT, SECTION_LIMIT, capitalizeWords, caseNumber, collapseSpaces, normalizeCaseType, normalizeGradeLevel, normalizeMiddleInitial } from "../utils/caseText";
+import { parseLocalDay } from "../utils/dates";
 import { explainError } from "../utils/errors";
 import { showError } from "../components/AppDialogs";
 import { applyCaseChanges, CaseChange, uniqueStudents, studentIdentity } from "../utils/caseChanges";
@@ -5,14 +7,13 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useNavigate } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
-import html2pdf from "html2pdf.js";
+import { exportPagesToPdf } from "../utils/pdfExport";
 import lcOfficialLogo from "../assets/lc-official-logo.jpg";
 import guidanceLogo from "../assets/guidance-logo.png";
 import { CaseRecord, StudentInfo } from "../types";
 import { RoleDropdown } from "../components/RoleDropdown";
 import { ProgressDropdown } from "../components/ProgressDropdown";
 
-const GRADE_LEVEL_OPTIONS = ["Grade 7", "Grade 8", "Grade 9", "Grade 10", "Grade 11", "Grade 12"];
 
 const CASE_TYPE_OPTIONS = [
   "Bullying / Harassment",
@@ -28,11 +29,6 @@ const CASE_TYPE_OPTIONS = [
   "Other",
 ];
 
-const TEXT_FIELD_LIMIT = 250;
-const ADVISER_LIMIT = 40;
-const GRADE_LEVEL_LIMIT = 40;
-const CASE_TYPE_LIMIT = 50;
-const CASE_TITLE_LIMIT = 50;
 
 interface ProofItem {
   name: string;
@@ -59,23 +55,6 @@ const parseProofs = (value: string): ProofItem[] => {
   }
 };
 
-const collapseSpaces = (str: string) => str.replace(/\s+/g, " ").trim();
-
-const capitalizeWords = (str: string) => {
-  const cleaned = collapseSpaces(str);
-  if (!cleaned) return "";
-  return cleaned
-    .toLowerCase()
-    .split(" ")
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(" ");
-};
-
-const autoCapitalize = (str: string) => {
-  if (!str) return str;
-  return str.replace(/(?:^|\s)\S/g, (char) => char.toUpperCase());
-};
-
 const normalizeRole = (value: string | undefined) => {
   const normalized = capitalizeWords(value ?? "");
   const lower = normalized.toLowerCase();
@@ -88,28 +67,15 @@ const normalizeRole = (value: string | undefined) => {
 const isComplainantSubject = (student: StudentInfo) => normalizeRole(student.role) === "Complainant / Subject";
 const isRespondent = (student: StudentInfo) => normalizeRole(student.role) === "Respondent";
 
-const normalizeGradeLevel = (value: string | undefined) => {
-  if (!value) return "";
-  const cleaned = capitalizeWords(value).slice(0, GRADE_LEVEL_LIMIT);
-  const numOnly = cleaned.match(/^(\d+)$/);
-  if (numOnly) {
-    const n = Number(numOnly[1]);
-    if (n >= 7 && n <= 12) return `Grade ${n}`;
-  }
-  return cleaned;
-};
-const normalizeMiddleInitial = (value: string | undefined) => (value ? value.replace(/\s+/g, "").toUpperCase().slice(0, 3) : "");
-const normalizeCaseType = (value: string | undefined) => (value ? capitalizeWords(value).slice(0, CASE_TYPE_LIMIT) : "");
 
 const formatDateTime = (dateStr: string) => {
   if (!dateStr) return "—";
-  const parsed = new Date(dateStr);
+  const hasTime = dateStr.includes("T") || dateStr.includes(":") || dateStr.includes(" ");
+  const parsed = (!hasTime && parseLocalDay(dateStr)) || new Date(dateStr);
 
   if (Number.isNaN(parsed.getTime())) {
     return dateStr;
   }
-
-  const hasTime = dateStr.includes("T") || dateStr.includes(":") || dateStr.includes(" ");
 
   if (!hasTime) {
     const formatted = parsed.toLocaleDateString("en-US", {
@@ -197,6 +163,7 @@ export default function GroupCaseDetails() {
     middleInitial: "",
     role: "Respondent",
     level: "",
+    section: "",
     adviser: "",
     sanction: "",
     caseTitle: "",
@@ -206,7 +173,7 @@ export default function GroupCaseDetails() {
     if (!groupId) return;
     try {
       setIsLoading(true);
-      const matched = await invoke<CaseRecord[]>("get_cases", { groupId });
+      const matched = await invoke<CaseRecord[]>("get_group_cases", { groupId });
 
       if (!Array.isArray(matched) || matched.length === 0) {
         setGroupCases([]);
@@ -356,7 +323,8 @@ export default function GroupCaseDetails() {
     groupCases.forEach((c) => {
       const proofs = parseProofs(c.proofs);
       proofs.forEach((p) => {
-        if (!proofUrls.has(p.data)) {
+        // Photos shared by several students arrive once; the other copies have no image data.
+        if (p.data && !proofUrls.has(p.data)) {
           proofUrls.add(p.data);
           proofsList.push(p);
         }
@@ -396,9 +364,10 @@ export default function GroupCaseDetails() {
     setIsSaving(true);
     const changes: CaseChange[] = [];
     try {
-      const normalizedTitle = capitalizeWords(editGroupForm.title).slice(0, CASE_TITLE_LIMIT);
-      const normalizedCaseType = normalizeCaseType(editGroupForm.caseType);
-      const normalizedDescription = editGroupForm.description.trim().slice(0, TEXT_FIELD_LIMIT);
+      const normalizedTitle = editGroupForm.title === repCase.title ? repCase.title : capitalizeWords(editGroupForm.title);
+      // Fields the user did not touch are saved back exactly as they were stored.
+      const normalizedCaseType = editGroupForm.caseType === repCase.case ? repCase.case : normalizeCaseType(editGroupForm.caseType);
+      const normalizedDescription = editGroupForm.description.trim();
 
       // Extract all updated complainants across the group
       const updatedComplainants: StudentInfo[] = uniqueStudents(editStudentRows
@@ -410,8 +379,8 @@ export default function GroupCaseDetails() {
           middleInitial: normalizeMiddleInitial(r.student.middleInitial),
           level: normalizeGradeLevel(r.student.level),
           section: r.student.section || "",
-          adviser: capitalizeWords(r.student.adviser || "").slice(0, ADVISER_LIMIT),
-          sanction: (r.student.sanction || "").trim().slice(0, TEXT_FIELD_LIMIT),
+          adviser: capitalizeWords(r.student.adviser || ""),
+          sanction: (r.student.sanction || "").trim(),
           role: "Complainant / Subject",
         })));
 
@@ -426,8 +395,8 @@ export default function GroupCaseDetails() {
           middleInitial: normalizeMiddleInitial(r.student.middleInitial),
           level: normalizeGradeLevel(r.student.level),
           section: r.student.section || c.section || "",
-          adviser: capitalizeWords(r.student.adviser || "").slice(0, ADVISER_LIMIT),
-          sanction: (r.student.sanction || "").trim().slice(0, TEXT_FIELD_LIMIT),
+          adviser: capitalizeWords(r.student.adviser || ""),
+          sanction: (r.student.sanction || "").trim(),
           role: "Respondent",
         }));
 
@@ -441,8 +410,8 @@ export default function GroupCaseDetails() {
                   middleInitial: "",
                   level: normalizeGradeLevel(c.level),
                   section: c.section || "",
-                  adviser: capitalizeWords(c.adviser || "").slice(0, ADVISER_LIMIT),
-                  sanction: (c.sanction || "").trim().slice(0, TEXT_FIELD_LIMIT),
+                  adviser: capitalizeWords(c.adviser || ""),
+                  sanction: (c.sanction || "").trim(),
                   role: "Respondent",
                 },
               ];
@@ -460,7 +429,7 @@ export default function GroupCaseDetails() {
             dateFiled: c.date_filed,
             case: normalizedCaseType,
             description: normalizedDescription,
-            sanction: (primarySanction || "").trim().slice(0, TEXT_FIELD_LIMIT),
+            sanction: (primarySanction || "").trim(),
             progress: updatedProgress,
             proofs: c.proofs,
             title: normalizedTitle,
@@ -500,6 +469,7 @@ export default function GroupCaseDetails() {
       middleInitial: "",
       role: "Respondent",
       level: "",
+      section: "",
       adviser: "",
       sanction: "",
       caseTitle: groupTitle || "",
@@ -534,13 +504,13 @@ export default function GroupCaseDetails() {
         lastName: capitalizeWords(newStudentForm.lastName),
         middleInitial: normalizeMiddleInitial(newStudentForm.middleInitial),
         level: normalizeGradeLevel(newStudentForm.level),
-        section: repCase.section || "",
-        adviser: capitalizeWords(newStudentForm.adviser).slice(0, ADVISER_LIMIT),
-        sanction: newStudentForm.sanction.trim().slice(0, TEXT_FIELD_LIMIT),
+        section: collapseSpaces(newStudentForm.section),
+        adviser: capitalizeWords(newStudentForm.adviser),
+        sanction: newStudentForm.sanction.trim(),
         role: normalizeRole(newStudentForm.role),
       };
 
-      const resolvedTitle = (newStudentForm.caseTitle.trim() || repCase.title || "").slice(0, CASE_TITLE_LIMIT);
+      const resolvedTitle = (newStudentForm.caseTitle.trim() || repCase.title || "");
       const isRespondentStudent = normalizeRole(newStudentForm.role) === "Respondent";
 
       if (isRespondentStudent) {
@@ -551,8 +521,8 @@ export default function GroupCaseDetails() {
             date: repCase.date,
             dateFiled: addAttemptRef.current.dateFiled,
             case: repCase.case.trim(),
-            description: (repCase.description || "").trim().slice(0, TEXT_FIELD_LIMIT),
-            sanction: newStudent.sanction ? newStudent.sanction.trim().slice(0, TEXT_FIELD_LIMIT) : "",
+            description: (repCase.description || "").trim(),
+            sanction: newStudent.sanction ? newStudent.sanction.trim() : "",
             progress: "Pending",
             proofs: repCase.proofs,
             title: resolvedTitle || repCase.title,
@@ -575,9 +545,9 @@ export default function GroupCaseDetails() {
                 students: [...sibStudents, newStudent],
                 date: sibling.date,
                 dateFiled: sibling.date_filed,
-                case: normalizeCaseType(sibling.case),
-                description: (sibling.description || "").slice(0, TEXT_FIELD_LIMIT),
-                sanction: (sibling.sanction || "").slice(0, TEXT_FIELD_LIMIT),
+                case: sibling.case,
+                description: (sibling.description || ""),
+                sanction: (sibling.sanction || ""),
                 progress: sibling.progress,
                 proofs: sibling.proofs,
                 title: resolvedTitle || sibling.title,
@@ -634,7 +604,7 @@ export default function GroupCaseDetails() {
         <span style={{ fontWeight: 700, color: "#000" }}>Generated by LCGO Information System</span>
         <span>Confidential Student Record</span>
       </div>
-      <div style={{ fontWeight: 700, color: "#000" }}>Page {page} of {total}</div>
+      <div data-page-number style={{ fontWeight: 700, color: "#000" }}>Page {page} of {total}</div>
     </div>
   );
 
@@ -659,39 +629,15 @@ export default function GroupCaseDetails() {
         return;
       }
 
-      element.style.position = "relative";
-      element.style.left = "0";
-      element.style.top = "0";
-      element.style.opacity = "1";
-      element.style.visibility = "visible";
-      element.style.overflow = "visible";
       const safeTitle = (groupTitle || "Record").replace(/[/\\?%*:|"<>]/g, "_").replace(/\s+/g, "_");
       const filename = `Group_Case_${safeTitle}.pdf`;
-      const opt = {
-        margin: 0,
-        filename,
-        image: { type: "jpeg" as const, quality: 0.98 },
-        html2canvas: { scale: 2, useCORS: true, logging: false },
-        jsPDF: { unit: "mm" as const, format: "a4" as const, orientation: "portrait" as const },
-      };
-
       try {
-        const pdfBase64 = await html2pdf().from(element).set(opt).outputPdf("datauristring");
-        if (isMounted) {
-          const base64Data = pdfBase64.split(",")[1];
-          await invoke("save_pdf", { base64Data, filename });
-        }
+        await exportPagesToPdf(element, filename);
       } catch (e) {
         if (isMounted) {
           showError(e, { title: "Couldn't export the PDF", message: "The group case PDF could not be created or saved.", guidance: "Make sure the Downloads folder exists and has free space, then try again.", onRetry: () => setIsExporting(true) });
         }
       } finally {
-        element.style.position = "absolute";
-        element.style.left = "-9999px";
-        element.style.top = "-9999px";
-        element.style.opacity = "0";
-        element.style.visibility = "hidden";
-        element.style.overflow = "hidden";
         if (isMounted) setIsExporting(false);
       }
     };
@@ -760,7 +706,7 @@ export default function GroupCaseDetails() {
       {/* Sub-header / Actions matching the design layout */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 mt-2 print:hidden">
         <span className="font-data-mono text-xs font-semibold bg-surface border border-outline-variant px-3 py-1.5 rounded-lg text-secondary self-start sm:self-auto">
-          ID: GC-2026-{repCase.id.toString().padStart(4, "0")}
+          ID: {caseNumber(repCase)}
         </span>
         <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           {isEditing ? (
@@ -892,14 +838,14 @@ export default function GroupCaseDetails() {
                         type="text"
                         value={row.student.lastName}
                         aria-label="Last name" placeholder="Last Name"
-                        onChange={(e) => handleEditStudentChange(idx, "lastName", autoCapitalize(e.target.value))}
+                        onChange={(e) => handleEditStudentChange(idx, "lastName", e.target.value)}
                         className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary min-w-0 flex-1"
                       />
                       <input
                         type="text"
                         value={row.student.firstName}
                         aria-label="First name" placeholder="First Name"
-                        onChange={(e) => handleEditStudentChange(idx, "firstName", autoCapitalize(e.target.value))}
+                        onChange={(e) => handleEditStudentChange(idx, "firstName", e.target.value)}
                         className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary min-w-0 flex-1"
                       />
                       <input
@@ -931,7 +877,7 @@ export default function GroupCaseDetails() {
                       value={row.student.adviser}
                       placeholder="e.g. Mr. Santos"
                       maxLength={ADVISER_LIMIT}
-                      onChange={(e) => handleEditStudentChange(idx, "adviser", autoCapitalize(e.target.value))}
+                      onChange={(e) => handleEditStudentChange(idx, "adviser", e.target.value)}
                       className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary w-full"
                     />
                   </div>
@@ -940,9 +886,9 @@ export default function GroupCaseDetails() {
                     <input
                       type="text"
                       value={row.student.sanction || ""}
-                      maxLength={TEXT_FIELD_LIMIT}
+                      maxLength={SANCTION_LIMIT}
                       placeholder="Sanction / Action Taken"
-                      onChange={(e) => handleEditStudentChange(idx, "sanction", e.target.value.slice(0, TEXT_FIELD_LIMIT))}
+                      onChange={(e) => handleEditStudentChange(idx, "sanction", e.target.value)}
                       className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary w-full"
                     />
                   </div>
@@ -1036,14 +982,14 @@ export default function GroupCaseDetails() {
                               type="text"
                               value={row.student.lastName}
                               aria-label="Last name" placeholder="Last Name"
-                              onChange={(e) => handleEditStudentChange(idx, "lastName", autoCapitalize(e.target.value))}
+                              onChange={(e) => handleEditStudentChange(idx, "lastName", e.target.value)}
                               className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary min-w-0 flex-1"
                             />
                             <input
                               type="text"
                               value={row.student.firstName}
                               aria-label="First name" placeholder="First Name"
-                              onChange={(e) => handleEditStudentChange(idx, "firstName", autoCapitalize(e.target.value))}
+                              onChange={(e) => handleEditStudentChange(idx, "firstName", e.target.value)}
                               className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary min-w-0 flex-1"
                             />
                             <input
@@ -1079,7 +1025,7 @@ export default function GroupCaseDetails() {
                             value={row.student.adviser}
                             placeholder="e.g. Mr. Santos"
                             maxLength={ADVISER_LIMIT}
-                            onChange={(e) => handleEditStudentChange(idx, "adviser", autoCapitalize(e.target.value))}
+                            onChange={(e) => handleEditStudentChange(idx, "adviser", e.target.value)}
                             className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary w-full"
                           />
                         </div>
@@ -1163,7 +1109,7 @@ export default function GroupCaseDetails() {
                     value={editGroupForm.title}
                     placeholder="Case title"
                     maxLength={CASE_TITLE_LIMIT}
-                    onChange={(e) => setEditGroupForm({ ...editGroupForm, title: autoCapitalize(e.target.value.slice(0, CASE_TITLE_LIMIT)) })}
+                    onChange={(e) => setEditGroupForm({ ...editGroupForm, title: e.target.value })}
                     className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary w-full"
                   />
                 ) : (
@@ -1183,7 +1129,7 @@ export default function GroupCaseDetails() {
                     value={editGroupForm.caseType}
                     list="group-case-case-type-options"
                     maxLength={CASE_TYPE_LIMIT}
-                    onChange={(e) => setEditGroupForm({ ...editGroupForm, caseType: autoCapitalize(e.target.value.slice(0, CASE_TYPE_LIMIT)) })}
+                    onChange={(e) => setEditGroupForm({ ...editGroupForm, caseType: e.target.value })}
                     className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary w-full"
                   />
                 ) : (
@@ -1209,8 +1155,8 @@ export default function GroupCaseDetails() {
                 {isEditing ? (
                   <textarea
                     value={editGroupForm.description}
-                    maxLength={TEXT_FIELD_LIMIT}
-                    onChange={(e) => setEditGroupForm({ ...editGroupForm, description: e.target.value.slice(0, TEXT_FIELD_LIMIT) })}
+                    maxLength={DESCRIPTION_LIMIT}
+                    onChange={(e) => setEditGroupForm({ ...editGroupForm, description: e.target.value })}
                     className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary w-full h-28 resize-none"
                   />
                 ) : (
@@ -1398,7 +1344,7 @@ export default function GroupCaseDetails() {
                         required
                         value={newStudentForm.lastName}
                         placeholder="e.g. Dela Cruz"
-                        onChange={(e) => setNewStudentForm({ ...newStudentForm, lastName: autoCapitalize(e.target.value) })}
+                        onChange={(e) => setNewStudentForm({ ...newStudentForm, lastName: e.target.value })}
                         onBlur={() => setNewStudentForm((p) => ({ ...p, lastName: capitalizeWords(p.lastName) }))}
                         className="w-full bg-surface-container-low border border-outline-variant rounded-xl py-2.5 px-3.5 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
                       />
@@ -1413,7 +1359,7 @@ export default function GroupCaseDetails() {
                         required
                         value={newStudentForm.firstName}
                         placeholder="e.g. Juan"
-                        onChange={(e) => setNewStudentForm({ ...newStudentForm, firstName: autoCapitalize(e.target.value) })}
+                        onChange={(e) => setNewStudentForm({ ...newStudentForm, firstName: e.target.value })}
                         onBlur={() => setNewStudentForm((p) => ({ ...p, firstName: capitalizeWords(p.firstName) }))}
                         className="w-full bg-surface-container-low border border-outline-variant rounded-xl py-2.5 px-3.5 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
                       />
@@ -1434,8 +1380,8 @@ export default function GroupCaseDetails() {
                     </div>
                   </div>
 
-                  {/* Row 2: Role, Grade Level, Adviser */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  {/* Row 2: Role, Grade Level, Section, Adviser */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className="flex items-center gap-1.5 text-xs font-bold text-secondary uppercase tracking-wider mb-2">
                         Role
@@ -1456,8 +1402,21 @@ export default function GroupCaseDetails() {
                         value={newStudentForm.level}
                         placeholder="e.g. Grade 10"
                         maxLength={GRADE_LEVEL_LIMIT}
-                        onChange={(e) => setNewStudentForm({ ...newStudentForm, level: e.target.value.slice(0, GRADE_LEVEL_LIMIT) })}
+                        onChange={(e) => setNewStudentForm({ ...newStudentForm, level: e.target.value })}
                         onBlur={() => setNewStudentForm((p) => ({ ...p, level: normalizeGradeLevel(p.level) }))}
+                        className="w-full bg-surface-container-low border border-outline-variant rounded-xl py-2.5 px-3.5 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="flex items-center gap-1.5 text-xs font-bold text-secondary uppercase tracking-wider mb-2">
+                        Section
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. Rizal"
+                        value={newStudentForm.section}
+                        maxLength={SECTION_LIMIT}
+                        onChange={(e) => setNewStudentForm({ ...newStudentForm, section: e.target.value })}
                         className="w-full bg-surface-container-low border border-outline-variant rounded-xl py-2.5 px-3.5 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
                       />
                     </div>
@@ -1470,8 +1429,8 @@ export default function GroupCaseDetails() {
                         value={newStudentForm.adviser}
                         placeholder="e.g. Mr. Santos"
                         maxLength={ADVISER_LIMIT}
-                        onChange={(e) => setNewStudentForm({ ...newStudentForm, adviser: autoCapitalize(e.target.value.slice(0, ADVISER_LIMIT)) })}
-                        onBlur={() => setNewStudentForm((p) => ({ ...p, adviser: capitalizeWords(p.adviser).slice(0, ADVISER_LIMIT) }))}
+                        onChange={(e) => setNewStudentForm({ ...newStudentForm, adviser: e.target.value })}
+                        onBlur={() => setNewStudentForm((p) => ({ ...p, adviser: capitalizeWords(p.adviser) }))}
                         className="w-full bg-surface-container-low border border-outline-variant rounded-xl py-2.5 px-3.5 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
                       />
                     </div>
@@ -1486,12 +1445,12 @@ export default function GroupCaseDetails() {
                       rows={3}
                       placeholder="Describe the sanction or action taken…"
                       value={newStudentForm.sanction}
-                      maxLength={TEXT_FIELD_LIMIT}
-                      onChange={(e) => setNewStudentForm({ ...newStudentForm, sanction: e.target.value.slice(0, TEXT_FIELD_LIMIT) })}
+                      maxLength={SANCTION_LIMIT}
+                      onChange={(e) => setNewStudentForm({ ...newStudentForm, sanction: e.target.value })}
                       className="w-full bg-surface-container-low border border-outline-variant rounded-xl py-2.5 px-3.5 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none resize-none leading-relaxed"
                     />
                     <p className="mt-1.5 text-right text-[10px] font-medium text-secondary">
-                      {newStudentForm.sanction.length}/{TEXT_FIELD_LIMIT}
+                      {newStudentForm.sanction.length}/{SANCTION_LIMIT}
                     </p>
                   </div>
                 </div>
@@ -1663,7 +1622,7 @@ export default function GroupCaseDetails() {
                   <div style={{ fontSize: 9, fontWeight: 700, color: "#4b5563", marginTop: 2 }}>Group Case Record</div>
                 </div>
                 <div style={{ textAlign: "right" }}>
-                  <div style={{ fontSize: 9, color: "#6b7280" }}>Case ID: GC-2026-{repCase?.id.toString().padStart(4, "0")}</div>
+                  <div style={{ fontSize: 9, color: "#6b7280" }}>Case ID: {repCase ? caseNumber(repCase) : ""}</div>
                   <div style={{ fontSize: 8, color: "#9ca3af", textTransform: "uppercase", fontWeight: 700, letterSpacing: "0.1em", marginTop: 2 }}>{`Attachment ${idx + 1}: ${proof.name}`}</div>
                 </div>
               </div>

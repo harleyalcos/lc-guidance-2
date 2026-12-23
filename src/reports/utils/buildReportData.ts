@@ -1,4 +1,5 @@
 import { CaseRecord } from "../../types";
+import { gradeLabel } from "../../utils/caseText";
 import { ReportConfig, ReportData, ReportRow } from "../types/reportTypes";
 import {
   calculateReportSummary,
@@ -28,23 +29,14 @@ export const buildReportData = (config: ReportConfig, rawCases: CaseRecord[]): R
     let studentGrade = "";
     let studentAdviser = c.adviser || "—";
 
-    const formatStudentGrade = (rawLevel?: string) => {
-      if (!rawLevel || !rawLevel.trim()) return "—";
-      const trimmed = rawLevel.trim();
-      if (/^\d+$/.test(trimmed)) {
-        return `Grade ${trimmed}`;
-      }
-      return trimmed;
-    };
-
     if (students.length > 0) {
       const s = students[0];
       studentName = `${s.lastName}, ${s.firstName}${s.middleInitial ? ` ${s.middleInitial}.` : ""}`;
-      studentGrade = formatStudentGrade(s.level);
+      studentGrade = gradeLabel(s.level);
       studentAdviser = s.adviser || c.adviser || "—";
     } else {
       studentName = `${c.last_name}, ${c.first_name}${c.middle_initial ? ` ${c.middle_initial}.` : ""}`;
-      studentGrade = formatStudentGrade(c.level);
+      studentGrade = gradeLabel(c.level);
       studentAdviser = c.adviser || "—";
     }
 

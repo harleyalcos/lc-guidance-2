@@ -66,8 +66,57 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value
 
 #[tauri::command]
 pub fn check_setup_complete(state: State<'_, DbState>) -> Result<bool, String> {
+    if state.has_startup_problem() {
+        return Err("The database could not be opened.".into());
+    }
     let connection = state.connection.lock().map_err(db_error)?;
     Ok(get_config(&connection, "is_setup_complete")?.as_deref() == Some("true"))
+}
+
+#[derive(Debug, Serialize)]
+pub struct StartupStatus {
+    pub problem: crate::db::startup::StartupProblem,
+    pub backups: Vec<BackupRecord>,
+}
+
+/// Available before sign-in: nobody can sign in while the database cannot be read.
+#[tauri::command]
+pub fn get_startup_status(state: State<'_, DbState>) -> Result<Option<StartupStatus>, String> {
+    let Some(problem) = state.startup_problem.lock().map_err(db_error)?.clone() else {
+        return Ok(None);
+    };
+    let backups = match &state.backup_dir {
+        Some(directory) if problem.damaged => list_backups(directory)?,
+        _ => Vec::new(),
+    };
+    Ok(Some(StartupStatus { problem, backups }))
+}
+
+/// Restore a backup over a damaged database, or start empty when `filename` is missing.
+#[tauri::command]
+pub async fn recover_database(
+    state: State<'_, DbState>,
+    filename: Option<String>,
+) -> Result<(), String> {
+    let source = match &filename {
+        Some(name) => {
+            check_backup_name(name)?;
+            let directory = state.backup_dir.as_ref().ok_or("The backup folder is unknown.")?;
+            Some(directory.join(name).join("snapshot.db"))
+        }
+        None => None,
+    };
+    crate::db::startup::recover(&state, source.as_deref())
+}
+
+fn check_backup_name(filename: &str) -> Result<(), String> {
+    if filename.contains("..")
+        || filename.contains(['/', '\\'])
+        || !filename.starts_with("backup_")
+    {
+        return Err("Invalid backup filename".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -77,8 +126,11 @@ pub fn complete_setup(
     smtp_email: String,
     smtp_password: String,
     recovery_email: String,
-) -> Result<(), String> {
+) -> Result<String, String> {
     crate::auth::validate_pin(&pin)?;
+    if state.has_startup_problem() {
+        return Err("The database could not be opened.".into());
+    }
     let mut connection = state.connection.lock().map_err(db_error)?;
     if get_config(&connection, "is_setup_complete")?.as_deref() == Some("true") {
         return Err(
@@ -96,11 +148,62 @@ pub fn complete_setup(
     set_config(&tx, "app_pin_hash", &hash)?;
     if configure_email {
         set_config(&tx, "smtp_email", smtp_email.trim())?;
-        set_config(&tx, "smtp_password", &smtp_password.replace(' ', ""))?;
+        crate::secrets::save(&tx, "smtp_password", &smtp_password.replace(' ', ""))?;
         set_config(&tx, "recovery_email", recovery_email.trim())?;
     }
+    let recovery_code = store_new_recovery_code(&tx)?;
     set_config(&tx, "is_setup_complete", "true")?;
-    tx.commit().map_err(db_error)
+    tx.commit().map_err(db_error)?;
+    Ok(recovery_code)
+}
+
+/// The code itself is returned once, to be written down; only its hash is stored.
+fn store_new_recovery_code(connection: &rusqlite::Connection) -> Result<String, String> {
+    let code = crate::auth::generate_recovery_code();
+    let hash = crate::auth::hash_secret(&crate::auth::normalize_recovery_code(&code))?;
+    set_config(connection, "recovery_code_hash", &hash)?;
+    set_config(connection, "recovery_code_created_at", &Utc::now().to_rfc3339())?;
+    Ok(code)
+}
+
+/// Replace the recovery code. The previous one stops working.
+#[tauri::command]
+pub fn create_recovery_code(state: State<'_, DbState>, pin: String) -> Result<String, String> {
+    state.require_session()?;
+    let mut connection = state.connection.lock().map_err(db_error)?;
+    if !verify_current_pin(&state, &connection, &pin, false)? {
+        return Err("Current PIN is incorrect".into());
+    }
+    let tx = connection.transaction().map_err(db_error)?;
+    let code = store_new_recovery_code(&tx)?;
+    tx.commit().map_err(db_error)?;
+    Ok(code)
+}
+
+/// When the current recovery code was created, or `None` if there is none.
+#[tauri::command]
+pub fn get_recovery_code_date(state: State<'_, DbState>) -> Result<Option<String>, String> {
+    state.require_session()?;
+    let connection = state.connection.lock().map_err(db_error)?;
+    get_config(&connection, "recovery_code_created_at")
+}
+
+/// A correct code allows choosing a new PIN for the next ten minutes.
+#[tauri::command]
+pub fn verify_recovery_code(state: State<'_, DbState>, code: String) -> Result<bool, String> {
+    let connection = state.connection.lock().map_err(db_error)?;
+    let hash = get_config(&connection, "recovery_code_hash")?
+        .ok_or("No recovery code has been created for this app.")?;
+    let valid = crate::auth::verify_secret(&crate::auth::normalize_recovery_code(&code), &hash)?;
+    if valid {
+        state
+            .security
+            .lock()
+            .map_err(db_error)?
+            .grants
+            .insert("pin_reset".into(), Utc::now() + Duration::minutes(10));
+    }
+    Ok(valid)
 }
 
 #[tauri::command]
@@ -159,8 +262,8 @@ fn request_otp_for_purpose(
     let code = crate::auth::generate_otp();
     let code_hash = crate::auth::hash_secret(&code)?;
     let expires_at = (now + Duration::minutes(10)).to_rfc3339();
-    let smtp_email = get_config(connection, "smtp_email")?.filter(|s| !s.is_empty()).ok_or("Email recovery is not configured. Sign in with your PIN and configure Recovery email delivery in Settings. If the PIN is lost, contact the school IT administrator.")?;
-    let smtp_password = require_config(connection, "smtp_password")?;
+    let smtp_email = get_config(connection, "smtp_email")?.filter(|s| !s.is_empty()).ok_or("Email recovery is not configured. Sign in with your PIN and configure Recovery email delivery in Settings. If the PIN is lost, use your recovery code.")?;
+    let smtp_password = crate::secrets::load(connection, "smtp_password")?.ok_or("The saved Gmail app password cannot be read on this computer. Sign in with your PIN or recovery code, then enter it again in Settings.")?;
     let recovery_email = require_config(connection, "recovery_email")?;
 
     connection
@@ -326,7 +429,7 @@ pub fn reset_pin(state: State<'_, DbState>, new_pin: String) -> Result<(), Strin
     let mut connection = state.connection.lock().map_err(db_error)?;
     let mut security = state.security.lock().map_err(db_error)?;
     if !security.has_grant("pin_reset") {
-        return Err("Verification expired. Request a new reset code.".into());
+        return Err("Verification expired. Verify your code again.".into());
     }
     let hash = crate::auth::hash_secret(&new_pin)?;
     let tx = connection.transaction().map_err(db_error)?;
@@ -388,7 +491,7 @@ pub fn update_smtp_config(
     }
     let tx = connection.transaction().map_err(db_error)?;
     set_config(&tx, "smtp_email", smtp_email.trim())?;
-    set_config(&tx, "smtp_password", &smtp_password.replace(' ', ""))?;
+    crate::secrets::save(&tx, "smtp_password", &smtp_password.replace(' ', ""))?;
     set_config(&tx, "recovery_email", recovery_email.trim())?;
     tx.execute("DELETE FROM otp_tokens", []).map_err(db_error)?;
     tx.commit().map_err(db_error)?;
@@ -546,79 +649,25 @@ pub fn update_case(
 pub fn delete_case(state: State<'_, DbState>, id: i64) -> Result<(), String> {
     state.require_session()?;
     let connection = state.connection.lock().map_err(db_error)?;
-    let rows_deleted = connection
-        .execute("DELETE FROM cases WHERE id = ?1", params![id])
-        .map_err(db_error)?;
+    CaseRepository::delete_case(&connection, id)
+}
 
-    if rows_deleted == 0 {
-        return Err(format!("Case with id {id} was not found"));
-    }
-
-    Ok(())
+#[tauri::command]
+pub fn get_group_cases(
+    state: State<'_, DbState>,
+    group_id: String,
+) -> Result<Vec<CaseRecord>, String> {
+    state.require_session()?;
+    let connection = state.connection.lock().map_err(db_error)?;
+    CaseRepository::get_group(&connection, &group_id)
 }
 
 #[tauri::command]
 pub fn get_case(state: State<'_, DbState>, id: i64) -> Result<CaseRecord, String> {
     state.require_session()?;
     let connection = state.connection.lock().map_err(db_error)?;
-    let case = connection
-        .query_row(
-            r#"
-SELECT id, first_name, last_name, middle_initial, level, section, date, date_filed, adviser, "case", description, sanction, progress, proofs, students, title, reporting_student, group_id, update_history, school_year
-FROM cases
-WHERE id = ?1
-"#,
-            params![id],
-            map_case,
-        )
-        .optional()
-        .map_err(db_error)?;
-
-    case.ok_or_else(|| format!("Case with id {id} was not found"))
-}
-
-#[tauri::command]
-pub fn copy_generated_proof(
-    state: State<'_, DbState>,
-    src_path: String,
-    dest_filename: String,
-) -> Result<String, String> {
-    state.require_session()?;
-    let trimmed_dest = dest_filename.trim();
-    if trimmed_dest.is_empty()
-        || trimmed_dest.contains("..")
-        || trimmed_dest.contains('/')
-        || trimmed_dest.contains('\\')
-    {
-        return Err("Invalid destination filename.".to_string());
-    }
-    let base_dir = state
-        .backup_dir
-        .as_ref()
-        .and_then(|dir| dir.parent().map(std::path::Path::to_path_buf))
-        .or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .map(std::path::Path::to_path_buf)
-        })
-        .ok_or_else(|| "Unable to resolve destination directory for proof asset.".to_string())?;
-    let dest_path = base_dir
-        .join("src")
-        .join("assets")
-        .join(trimmed_dest);
-
-    if let Some(parent) = dest_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-
-    std::fs::copy(&src_path, &dest_path).map_err(|e| {
-        format!(
-            "Failed to copy file from {} to {:?}: {}",
-            src_path, dest_path, e
-        )
-    })?;
-
-    Ok(dest_path.to_string_lossy().to_string())
+    CaseRepository::find_with_photos(&connection, id)?
+        .ok_or_else(|| format!("Case with id {id} was not found"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -650,13 +699,14 @@ pub fn get_backups<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<Vec<BackupRecord>, String> {
     state.require_session()?;
+    list_backups(&resolve_backup_dir(&app, &state)?)
+}
+
+fn list_backups(backup_dir: &std::path::Path) -> Result<Vec<BackupRecord>, String> {
     use std::fs;
-
-    let backup_dir = resolve_backup_dir(&app, &state)?;
-
     let mut backups = Vec::new();
     if backup_dir.exists() {
-        let entries = fs::read_dir(&backup_dir).map_err(db_error)?;
+        let entries = fs::read_dir(backup_dir).map_err(db_error)?;
         for entry in entries {
             let entry = entry.map_err(db_error)?;
             let path = entry.path();
@@ -729,15 +779,14 @@ pub fn create_backup<R: tauri::Runtime>(
     let directory = resolve_backup_dir(&app, &state)?;
     let connection = state.connection.lock().map_err(db_error)?;
     let manual = is_manual.unwrap_or(true);
-    crate::db::backup::snapshot(
+    let name = crate::db::backup::snapshot(
         &connection,
         &directory,
         if manual { "manual" } else { "auto" },
     )?;
-    crate::db::backup::prune_automatic(
-        &directory,
-        crate::db::backup::policy(&connection)?.retention,
-    )
+    let policy = crate::db::backup::policy(&connection)?;
+    crate::db::backup::prune_automatic(&directory, policy.retention)?;
+    crate::db::backup::copy_to_second_folder(&directory, &name, &policy)
 }
 
 #[tauri::command]
@@ -747,13 +796,7 @@ pub fn restore_backup<R: tauri::Runtime>(
     filename: String,
 ) -> Result<(), String> {
     state.require_session()?;
-    if filename.contains("..")
-        || filename.contains('/')
-        || filename.contains(char::from(92))
-        || !filename.starts_with("backup_")
-    {
-        return Err("Invalid backup filename".into());
-    }
+    check_backup_name(&filename)?;
     let directory = resolve_backup_dir(&app, &state)?;
     let mut connection = state.connection.lock().map_err(db_error)?;
     crate::db::recovery::replace_database(
@@ -774,13 +817,7 @@ pub fn delete_backup<R: tauri::Runtime>(
     state.require_session()?;
     use std::fs;
 
-    if filename.contains("..")
-        || filename.contains('/')
-        || filename.contains('\\')
-        || !filename.starts_with("backup_")
-    {
-        return Err("Invalid backup filename".to_string());
-    }
+    check_backup_name(&filename)?;
 
     let backup_root = resolve_backup_dir(&app, &state)?;
     let backup_dir = backup_root.join(&filename);
@@ -794,16 +831,57 @@ pub fn delete_backup<R: tauri::Runtime>(
     Ok(())
 }
 
+/// Save without ever replacing a file: "report.pdf" becomes "report (1).pdf" when taken.
+pub(crate) fn write_new_file(
+    directory: &std::path::Path,
+    name: &str,
+    bytes: &[u8],
+) -> Result<std::path::PathBuf, String> {
+    use std::{fs, io::Write};
+    let original = directory.join(name);
+    let mut file_path = original.clone();
+    let mut number = 0;
+    loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file_path)
+        {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+                    drop(file);
+                    let _ = fs::remove_file(&file_path);
+                    return Err(error.to_string());
+                }
+                return Ok(file_path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                number += 1;
+                let stem = original
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("document");
+                let extension = original
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(|s| format!(".{s}"))
+                    .unwrap_or_default();
+                file_path = directory.join(format!("{stem} ({number}){extension}"));
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
 #[tauri::command]
-pub fn save_file(
+pub fn save_file<R: tauri::Runtime>(
     state: State<'_, DbState>,
-    app: tauri::AppHandle,
+    app: tauri::AppHandle<R>,
     base64_data: String,
     filename: String,
 ) -> Result<String, String> {
     state.require_session()?;
     use base64::{engine::general_purpose, Engine as _};
-    use std::fs;
     use tauri::Manager;
     use tauri_plugin_opener::OpenerExt;
 
@@ -819,40 +897,7 @@ pub fn save_file(
     let bytes = general_purpose::STANDARD
         .decode(base64_data.trim())
         .map_err(|e| format!("The file contents were not valid and could not be saved ({e})."))?;
-    let original = download_dir.join(safe_name);
-    let mut file_path = original.clone();
-    let mut number = 0;
-    loop {
-        use std::io::Write;
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&file_path)
-        {
-            Ok(mut file) => {
-                if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
-                    drop(file);
-                    let _ = fs::remove_file(&file_path);
-                    return Err(error.to_string());
-                }
-                break;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                number += 1;
-                let stem = original
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("document");
-                let extension = original
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .map(|s| format!(".{s}"))
-                    .unwrap_or_default();
-                file_path = download_dir.join(format!("{stem} ({number}){extension}"));
-            }
-            Err(error) => return Err(error.to_string()),
-        }
-    }
+    let file_path = write_new_file(&download_dir, safe_name, &bytes)?;
 
     let path_str = file_path.to_string_lossy().to_string();
     let _ = app.opener().open_path(&path_str, None::<&str>);
@@ -861,9 +906,9 @@ pub fn save_file(
 }
 
 #[tauri::command]
-pub fn save_pdf(
+pub fn save_pdf<R: tauri::Runtime>(
     state: State<'_, DbState>,
-    app: tauri::AppHandle,
+    app: tauri::AppHandle<R>,
     base64_data: String,
     filename: String,
 ) -> Result<String, String> {
@@ -973,10 +1018,10 @@ pub fn reset_application_data(state: State<'_, DbState>, pin: String) -> Result<
         return Err("Incorrect PIN. Cannot reset application data.".into());
     }
     if let Some(dir) = &state.backup_dir {
-        crate::db::backup::snapshot(&connection, dir, "safety")?;
+        crate::db::backup::safety_snapshot(&connection, dir)?;
     }
     let tx = connection.transaction().map_err(db_error)?;
-    tx.execute_batch("DELETE FROM case_save_requests; DELETE FROM ai_messages; DELETE FROM ai_sessions; DELETE FROM cases; DELETE FROM otp_tokens; DELETE FROM app_config WHERE key LIKE 'otp_attempts_%'; DELETE FROM sqlite_sequence WHERE name = 'cases';").map_err(db_error)?;
+    tx.execute_batch("DELETE FROM case_save_requests; DELETE FROM ai_messages; DELETE FROM ai_sessions; DELETE FROM case_photos; DELETE FROM cases; DELETE FROM otp_tokens; DELETE FROM app_config WHERE key LIKE 'otp_attempts_%'; DELETE FROM sqlite_sequence WHERE name = 'cases';").map_err(db_error)?;
     tx.commit().map_err(db_error)?;
     state.security.lock().map_err(db_error)?.grants.clear();
     Ok(())

@@ -1,4 +1,5 @@
-import { normalizeGrade, caseDay } from "../utils/caseValues";
+import { GRADE_GROUPS, gradeGroup } from "../utils/caseText";
+import { caseDay } from "../utils/caseValues";
 import {
   isClosedCase,
   isPendingCase,
@@ -186,7 +187,7 @@ export default function ExportExcelModal({
 
       // 1. Grade level scope
       if (scope === "specific") {
-        if (!studentLevel || normalizeGrade(studentLevel) !== normalizeGrade(selectedGrade)) {
+        if (gradeGroup(studentLevel) !== selectedGrade) {
           return false;
         }
       }
@@ -458,14 +459,7 @@ export default function ExportExcelModal({
 
                         {isGradeDropdownOpen && (
                           <div className="absolute left-0 top-full z-30 mt-1 w-full overflow-hidden rounded-xl border border-outline-variant bg-surface p-1 shadow-lg">
-                            {[
-                              "Grade 7",
-                              "Grade 8",
-                              "Grade 9",
-                              "Grade 10",
-                              "Grade 11",
-                              "Grade 12",
-                            ].map((grade) => (
+                            {GRADE_GROUPS.map((grade) => (
                               <button
                                 key={grade}
                                 type="button"

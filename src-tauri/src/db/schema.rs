@@ -2,9 +2,12 @@ use rusqlite::Connection;
 
 use super::DbResult;
 
+/// Version 2 moved attached photos out of `cases` into `case_photos`.
+pub const SCHEMA_VERSION: i64 = 2;
+
 pub fn initialize_schema(connection: &Connection) -> DbResult<()> {
     let version: i64 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 1 {
+    if version > SCHEMA_VERSION {
         return Err("This database requires a newer app version.".into());
     }
     connection.execute_batch("SAVEPOINT guidance_schema_upgrade")?;
@@ -47,6 +50,11 @@ CREATE TABLE IF NOT EXISTS cases (
   group_id   TEXT,
   update_history TEXT NOT NULL DEFAULT '[]',
   school_year TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS case_photos (
+  case_id INTEGER PRIMARY KEY REFERENCES cases(id) ON DELETE CASCADE,
+  data    TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS case_save_requests (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL);
@@ -412,6 +420,8 @@ WHERE EXISTS (
         )?;
     }
 
+    super::photos::move_out_of_cases(connection)?;
+
     // Normalize legacy MM/DD/YYYY dates to ISO YYYY-MM-DD and repair corrupted school_year values
     connection.execute_batch(
         r#"
@@ -448,7 +458,7 @@ CREATE INDEX IF NOT EXISTS idx_cases_import_match ON cases(
     )?;
 
     connection.execute_batch(r#"
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 UPDATE cases SET level = 'Grade ' || CAST(TRIM(level) AS INTEGER)
 WHERE TRIM(level) IN ('7','8','9','10','11','12');
 UPDATE cases SET students = (

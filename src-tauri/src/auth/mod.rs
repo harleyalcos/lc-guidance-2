@@ -34,6 +34,30 @@ pub fn generate_otp() -> String {
     format!("{value:06}")
 }
 
+/// Letters and digits that are not easily confused on paper (no I, L, O, 0 or 1).
+const RECOVERY_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+/// A one-page-of-paper alternative to email recovery, such as "7KQM-X2PA-9DHT-VWCE".
+pub fn generate_recovery_code() -> String {
+    let mut random = OsRng;
+    (0..4)
+        .map(|_| {
+            (0..4)
+                .map(|_| RECOVERY_ALPHABET[random.gen_range(0..RECOVERY_ALPHABET.len())] as char)
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// Accept the code however it is typed: lower case, without dashes, or with spaces.
+pub fn normalize_recovery_code(code: &str) -> String {
+    code.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_uppercase()
+}
+
 /// Login and verified grants live only in this process; never persist authorization.
 #[derive(Default)]
 pub struct SecurityState {

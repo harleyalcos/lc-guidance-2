@@ -1,4 +1,5 @@
-import { normalizeGrade, caseDay } from "../../utils/caseValues";
+import { caseDay } from "../../utils/caseValues";
+import { gradeGroup } from "../../utils/caseText";
 import { CaseRecord, StudentInfo } from "../../types";
 import { ReportConfig, ReportSummaryData } from "../types/reportTypes";
 import {
@@ -133,7 +134,7 @@ export const getCaseDate = (caseRecord: CaseRecord): Date | null => {
 
 export const getCaseGradeLevel = (caseRecord: CaseRecord): string => {
   const students = parseStudents(caseRecord.students);
-  return normalizeGrade(students[0]?.level || caseRecord.level) || "Unspecified";
+  return gradeGroup(students[0]?.level || caseRecord.level);
 };
 
 export const getStatusColor = (progress: string): string => {
@@ -164,7 +165,7 @@ export const filterReportCases = (casesList: CaseRecord[], config: ReportConfig)
     // 1. Filter by grade scope
     if (config.scope === "specific" && config.selectedGrade) {
       const grade = getCaseGradeLevel(c);
-      if (grade !== normalizeGrade(config.selectedGrade)) return false;
+      if (grade !== gradeGroup(config.selectedGrade)) return false;
     }
 
     // 2. Filter by status using unified rules
@@ -197,7 +198,7 @@ export const filterReportCases = (casesList: CaseRecord[], config: ReportConfig)
     }
 
     return true;
-  });
+  }).sort((a, b) => (a.date || a.date_filed).localeCompare(b.date || b.date_filed) || a.id - b.id);
 };
 
 export const calculateReportSummary = (activeCases: CaseRecord[]): ReportSummaryData => {

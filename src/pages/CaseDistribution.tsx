@@ -1,3 +1,4 @@
+import { GRADE_GROUPS, caseNumber, gradeGroup } from "../utils/caseText";
 import { explainError } from "../utils/errors";
 import { caseDay } from "../utils/caseValues";
 import { useRef, useState, useEffect, useMemo } from "react";
@@ -12,7 +13,6 @@ import {
   CASE_DOMAINS,
 } from "../utils/caseCategorization";
 
-const GRADE_LEVELS = ["Grade 7", "Grade 8", "Grade 9", "Grade 10", "Grade 11", "Grade 12", "College"];
 
 const parseStudents = (json?: string): StudentInfo[] => {
   if (!json) return [];
@@ -41,29 +41,8 @@ const isComplainantSubjectCaseRecord = (caseItem: CaseRecord): boolean => {
   return normalizeRole(firstStudent.role) === "Complainant / Subject";
 };
 
-const getCaseGradeLevel = (c: CaseRecord): string => {
-  const checkLevel = (lvl?: string) => {
-    if (!lvl) return null;
-    const trimmed = lvl.trim();
-    if (/college|tertiary|bachelor|bs|ba|1st year|2nd year|3rd year|4th year/i.test(trimmed)) {
-      return "College";
-    }
-    const num = trimmed.replace(/\D/g, "");
-    if (num && GRADE_LEVELS.includes(`Grade ${num}`)) return `Grade ${num}`;
-    return null;
-  };
-
-  const direct = checkLevel(c.level);
-  if (direct) return direct;
-
-  const students = parseStudents(c.students);
-  if (students.length > 0) {
-    const studentLvl = checkLevel(students[0].level);
-    if (studentLvl) return studentLvl;
-  }
-
-  return "College";
-};
+const getCaseGradeLevel = (c: CaseRecord): string =>
+  gradeGroup(parseStudents(c.students)[0]?.level || c.level);
 
 const getStudentDisplayName = (c: CaseRecord): string => {
   const students = parseStudents(c.students);
@@ -199,7 +178,7 @@ export default function CaseDistribution() {
       const existing = map.get(c.mappedCategory);
       if (!existing) {
         const gradeCounts: Record<string, number> = {};
-        GRADE_LEVELS.forEach((g) => (gradeCounts[g] = 0));
+        GRADE_GROUPS.forEach((g) => (gradeCounts[g] = 0));
         gradeCounts[c.grade] = 1;
         map.set(c.mappedCategory, {
           category: c.mappedCategory,
@@ -506,7 +485,7 @@ export default function CaseDistribution() {
                   {/* Grade distribution mini chips */}
                   <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
                     <span className="text-secondary text-[10px] font-bold uppercase tracking-wider mr-1">Grade Levels:</span>
-                    {GRADE_LEVELS.map((g) => {
+                    {GRADE_GROUPS.map((g) => {
                       const count = item.gradeCounts[g] || 0;
                       if (count === 0) return null;
                       return (
@@ -593,7 +572,7 @@ export default function CaseDistribution() {
                       className="hover:bg-surface-container-high/40 transition-colors cursor-pointer"
                     >
                       <td className="px-5 py-3 font-data-mono text-xs font-bold text-primary dark:text-[#8ba2ff]">
-                        GC-2026-{c.id.toString().padStart(4, "0")}
+                        {caseNumber(c)}
                       </td>
                       <td className="px-5 py-3 text-xs text-secondary whitespace-nowrap">
                         {c.date || "—"}

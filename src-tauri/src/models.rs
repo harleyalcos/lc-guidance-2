@@ -184,21 +184,7 @@ impl ImportRow {
             }
         };
 
-        let title_case = |s: &str| -> String {
-            s.split_whitespace()
-                .map(|word| {
-                    let mut c = word.chars();
-                    match c.next() {
-                        None => String::new(),
-                        Some(f) => {
-                            f.to_uppercase().collect::<String>()
-                                + c.as_str().to_lowercase().as_str()
-                        }
-                    }
-                })
-                .collect::<Vec<String>>()
-                .join(" ")
-        };
+        let title_case = crate::names::tidy_case;
 
         // 1. Full Name parsing (Accepts any non-empty name string without strict format errors)
         let trimmed_full = self.full_name.trim();
@@ -206,56 +192,11 @@ impl ImportRow {
             self.first_name = String::new();
             self.last_name = String::new();
             self.middle_initial = String::new();
-        } else if trimmed_full.contains(',') {
-            let parts: Vec<&str> = trimmed_full.splitn(2, ',').collect();
-            let last = parts.first().copied().unwrap_or("").trim();
-            let rest = parts.get(1).copied().unwrap_or("").trim();
-
-            let rest_tokens: Vec<&str> = rest.split_whitespace().collect();
-            if rest_tokens.is_empty() {
-                let formatted_last = title_case(last);
-                self.last_name = formatted_last.clone();
-                self.first_name = formatted_last;
-                self.middle_initial = String::new();
-            } else if rest_tokens.len() == 1 {
-                self.first_name = title_case(rest_tokens[0]);
-                self.middle_initial = String::new();
-                self.last_name = title_case(last);
-            } else {
-                let last_token = rest_tokens.last().copied().unwrap_or("");
-                if last_token.len() <= 2 || last_token.ends_with('.') {
-                    let fn_tokens = &rest_tokens[..rest_tokens.len() - 1];
-                    self.first_name = title_case(&fn_tokens.join(" "));
-                    self.middle_initial = title_case(last_token.trim_end_matches('.'));
-                } else {
-                    self.first_name = title_case(&rest_tokens.join(" "));
-                    self.middle_initial = String::new();
-                }
-                self.last_name = title_case(last);
-            }
         } else {
-            let tokens: Vec<&str> = trimmed_full.split_whitespace().collect();
-            if tokens.len() <= 1 {
-                let single_name = title_case(trimmed_full);
-                self.first_name = single_name.clone();
-                self.last_name = single_name;
-                self.middle_initial = String::new();
-            } else if tokens.len() == 2 {
-                self.first_name = title_case(tokens[0]);
-                self.last_name = title_case(tokens[1]);
-                self.middle_initial = String::new();
-            } else {
-                let second_to_last = tokens[tokens.len() - 2];
-                if second_to_last.len() <= 2 || second_to_last.ends_with('.') {
-                    self.first_name = title_case(&tokens[..tokens.len() - 2].join(" "));
-                    self.middle_initial = title_case(second_to_last.trim_end_matches('.'));
-                    self.last_name = title_case(tokens[tokens.len() - 1]);
-                } else {
-                    self.first_name = title_case(&tokens[..tokens.len() - 1].join(" "));
-                    self.middle_initial = String::new();
-                    self.last_name = title_case(tokens[tokens.len() - 1]);
-                }
-            }
+            let parts = crate::names::split_name(trimmed_full);
+            self.first_name = parts.first;
+            self.last_name = parts.last;
+            self.middle_initial = parts.middle_initial;
         }
 
         let mut missing_fields = Vec::new();
@@ -313,7 +254,7 @@ impl ImportRow {
         }
 
         if !self.middle_initial.trim().is_empty() {
-            self.middle_initial = title_case(&self.middle_initial);
+            self.middle_initial = self.middle_initial.trim().to_uppercase();
         }
 
         // Reconstruct canonical full_name
@@ -425,11 +366,14 @@ impl ImportRow {
                 parsed_date = Some(naive);
             }
 
-            if let Some(naive) = parsed_date {
+            if let Some(naive) = parsed_date.map(expand_short_year) {
                 self.date = naive.format("%Y-%m-%d").to_string();
-            } else if normalize_incident_date(&self.date).is_none() {
+            }
+            if normalize_incident_date(&self.date).is_none() {
                 self.errors
                     .push("Invalid date format. Must be YYYY-MM-DD or MM/DD/YYYY, with a valid optional time".to_string());
+            } else if let Some(problem) = implausible_date(&self.date) {
+                self.errors.push(problem.to_string());
             }
         }
 
@@ -466,7 +410,8 @@ impl ImportRow {
             }
         }
 
-        if self.date_filed.trim().is_empty() {
+        if self.date_filed.trim().is_empty() || normalize_incident_date(&self.date).is_none() {
+            // An unreadable incident date is already reported above.
             self.date_filed = self.date.clone();
         } else if let Some(date) = normalize_incident_date(&self.date_filed) {
             self.date_filed = date;
@@ -476,7 +421,7 @@ impl ImportRow {
                 .find_map(|format| {
                     chrono::NaiveDate::parse_from_str(self.date_filed.trim(), format).ok()
                 });
-            if let Some(date) = parsed {
+            if let Some(date) = parsed.map(expand_short_year) {
                 self.date_filed = date.format("%Y-%m-%d").to_string();
             } else {
                 self.errors.push("Invalid filing date or time".into());
@@ -519,6 +464,28 @@ impl ImportRow {
         validate_json(&self.students, "students", &mut self.errors);
 
         self.has_errors = !self.errors.is_empty();
+    }
+}
+
+/// "08/15/24" is read by chrono as the year 24; schools mean 2024.
+fn expand_short_year(date: chrono::NaiveDate) -> chrono::NaiveDate {
+    use chrono::Datelike;
+    if (0..100).contains(&date.year()) {
+        date.with_year(date.year() + 2000).unwrap_or(date)
+    } else {
+        date
+    }
+}
+
+/// Catch mistyped years before they end up in reports.
+fn implausible_date(date: &str) -> Option<&'static str> {
+    let day = chrono::NaiveDate::parse_from_str(date.get(..10)?, "%Y-%m-%d").ok()?;
+    if chrono::Datelike::year(&day) < 1980 {
+        Some("Check the year of this date")
+    } else if day > chrono::Local::now().date_naive() + chrono::Duration::days(1) {
+        Some("This date is in the future. Check the date")
+    } else {
+        None
     }
 }
 

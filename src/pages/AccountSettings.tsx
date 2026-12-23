@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { save, open } from "@tauri-apps/plugin-dialog";
 import { useDarkMode } from "../hooks/useDarkMode";
 import Backup from "./Backup";
+import RecoveryCodeCard from "../components/RecoveryCodeCard";
 import { useAppUpdate } from "../context/UpdateContext";
 import { showError, showFriendlyError, confirmDialog } from "../components/AppDialogs";
 import { clearCachedCaseData } from "../utils/appStorage";
@@ -99,6 +100,11 @@ export default function AccountSettings() {
   const [isResetting, setIsResetting] = useState(false);
 
   // Gemini AI State
+  const [aiPrivateDetails, setAiPrivateDetails] = useState(false);
+  const [recoveryCodeDate, setRecoveryCodeDate] = useState<string | null>(null);
+  const [recoveryCodePin, setRecoveryCodePin] = useState("");
+  const [recoveryCodeBusy, setRecoveryCodeBusy] = useState(false);
+  const [newRecoveryCode, setNewRecoveryCode] = useState<string | null>(null);
   const [geminiKey, setGeminiKey] = useState("");
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [isSavingGeminiKey, setIsSavingGeminiKey] = useState(false);
@@ -409,6 +415,44 @@ export default function AccountSettings() {
       else showError(err, { title: "Couldn't change the PIN", message: "Your PIN was not changed." });
     } finally {
       setPinBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    invoke<string | null>("get_recovery_code_date").then(setRecoveryCodeDate)
+      .catch((err) => showError(err, { title: "Couldn't check the recovery code", message: "The recovery code status could not be read." }));
+    invoke<boolean>("get_ai_private_details").then(setAiPrivateDetails)
+      .catch((err) => showError(err, { title: "Couldn't load the AI privacy setting", message: "The Guidance AI privacy setting could not be read." }));
+  }, []);
+
+  const handleCreateRecoveryCode = async (e: FormEvent) => {
+    e.preventDefault();
+    setRecoveryCodeBusy(true);
+    try {
+      setNewRecoveryCode(await invoke<string>("create_recovery_code", { pin: recoveryCodePin }));
+      setRecoveryCodeDate(new Date().toISOString());
+    } catch (err) {
+      if (/current pin is incorrect/i.test(String(err))) showToast("error", "Current PIN is incorrect.");
+      else showError(err, { title: "Couldn't create a recovery code", message: "Your previous recovery code still works." });
+    } finally {
+      setRecoveryCodePin("");
+      setRecoveryCodeBusy(false);
+    }
+  };
+
+  const handleAiPrivateDetails = async (allowed: boolean) => {
+    if (allowed && !(await confirmDialog({
+      title: "Share names and notes with Google?",
+      message: "Guidance AI will be able to send student names, advisers, case descriptions and update history to Google Gemini when you ask a question.",
+      detail: "Follow the school's data privacy rules before turning this on.",
+      confirmLabel: "Allow",
+    }))) return;
+    try {
+      await invoke("set_ai_private_details", { allowed });
+      setAiPrivateDetails(allowed);
+      showToast("success", allowed ? "Guidance AI can now read names and notes." : "Guidance AI can no longer read names and notes.");
+    } catch (err) {
+      showError(err, { title: "Couldn't change the AI privacy setting", message: "The setting was not changed." });
     }
   };
 
@@ -797,6 +841,24 @@ export default function AccountSettings() {
 
 
       <section className="card-standard p-6">
+        <h2 className="text-lg font-bold text-on-surface">Recovery code</h2>
+        <p className="text-sm text-secondary my-3">
+          A code on paper that lets you set a new PIN if you forget it, even without internet.{" "}
+          {recoveryCodeDate
+            ? `Your current code was made on ${new Date(recoveryCodeDate).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}. Making a new one replaces it.`
+            : "You do not have one yet."}
+        </p>
+        {newRecoveryCode ? (
+          <div className="max-w-md"><RecoveryCodeCard code={newRecoveryCode} onDone={() => setNewRecoveryCode(null)} /></div>
+        ) : (
+          <form onSubmit={handleCreateRecoveryCode} className="flex flex-wrap items-end gap-3">
+            <label className="text-sm">Current 6-digit PIN<input type="password" inputMode="numeric" value={recoveryCodePin} onChange={(e) => setRecoveryCodePin(cleanPin(e.target.value))} className={inputClass} /></label>
+            <button type="submit" className="btn-primary" disabled={recoveryCodeBusy || !validatePin(recoveryCodePin)}>{recoveryCodeBusy ? "Creating..." : "Make a new code"}</button>
+          </form>
+        )}
+      </section>
+
+      <section className="card-standard p-6">
         <h2 className="text-lg font-bold text-on-surface">Recovery email delivery</h2>
         <p className="text-sm text-secondary my-3">Configure or replace the Gmail account used to send reset codes. Enable Google 2-Step Verification and create a 16-character App Password. Use the test to verify delivery to the recovery inbox before saving.</p>
         <form onSubmit={saveRecoveryDelivery} className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -861,9 +923,16 @@ export default function AccountSettings() {
               Guidance AI Assistant
             </h3>
             <p className="text-xs text-secondary mt-1">
-              Enter your Gemini API key. This key is stored locally and is never transmitted anywhere except directly to Google's Gemini API.
+              Guidance AI uses Google Gemini, an online service. Your questions and the case data needed to answer them are sent to Google. The rest of the app works without it.
             </p>
           </div>
+          <label className="flex items-start gap-3 border-b border-outline-variant p-6 text-sm text-on-surface">
+            <input type="checkbox" className="mt-0.5" checked={aiPrivateDetails} onChange={(e) => void handleAiPrivateDetails(e.target.checked)} />
+            <span>
+              <span className="block font-bold">Let Guidance AI read student names and case notes</span>
+              <span className="mt-1 block text-xs text-secondary">When this is off, only case types, statuses, sanctions, dates, grade levels and sections are shared. Anything you type in a question is always sent.</span>
+            </span>
+          </label>
           <form onSubmit={handleSaveGeminiKey} className="p-6 grid grid-cols-1 xl:grid-cols-2 gap-8">
             <div className="flex flex-col gap-4">
               <div>

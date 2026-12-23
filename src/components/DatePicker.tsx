@@ -9,6 +9,8 @@ interface DatePickerProps {
   min?: string;
   max?: string;
   className?: string;
+  /** Side of the button the calendar lines up with. */
+  align?: "left" | "right";
 }
 
 const MONTHS = [
@@ -33,7 +35,7 @@ function parseLocalDate(dateStr?: string): Date {
   return isNaN(parsed.getTime()) ? new Date() : parsed;
 }
 
-export default function DatePicker({ value, onChange, prefix, placeholder = "Pick a date", min, max, className }: DatePickerProps) {
+export default function DatePicker({ value, onChange, prefix, placeholder = "Pick a date", min, max, className, align = "right" }: DatePickerProps) {
   const [isOpen, setIsOpen] = useState(false);
 
   const [currentDate, setCurrentDate] = useState(() => parseLocalDate(value));
@@ -159,7 +161,8 @@ export default function DatePicker({ value, onChange, prefix, placeholder = "Pic
       </button>
 
       {value && !isOpen && (
-        <button 
+        <button
+          type="button"
           onClick={(e) => {
             e.stopPropagation();
             onChange("");
@@ -173,7 +176,7 @@ export default function DatePicker({ value, onChange, prefix, placeholder = "Pic
 
       {/* Floating Popover Calendar */}
       {isOpen && (
-        <div className="absolute z-30 mt-2 p-3 bg-surface border border-outline-variant rounded-xl shadow-lg w-[280px] top-full left-0 md:left-auto md:right-0 filter-dropdown-enter">
+        <div className={`absolute z-30 mt-2 p-3 bg-surface border border-outline-variant rounded-xl shadow-lg w-[280px] top-full left-0 filter-dropdown-enter ${align === "right" ? "md:left-auto md:right-0" : ""}`}>
           {/* Header */}
           <div className="flex items-center justify-between mb-3 px-1">
             <button

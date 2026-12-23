@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 import { showError } from "../components/AppDialogs";
 import { explainError } from "../utils/errors";
 import { clearCachedCaseData } from "../utils/appStorage";
@@ -34,13 +35,14 @@ export default function Backup() {
   const [autoBackup, setAutoBackup] = useState(true);
   const [frequency, setFrequency] = useState("Daily");
   const [retention, setRetention] = useState("7");
+  const [copyFolder, setCopyFolder] = useState<string | null>(null);
   const [policyError, setPolicyError] = useState<string | null>(null);
   const [settingsBusy, setSettingsBusy] = useState(false);
-  type Policy = { enabled: boolean; frequency: string; retention: number; lastError?: string | null };
+  type Policy = { enabled: boolean; frequency: string; retention: number; copyFolder?: string | null; lastError?: string | null };
   const savedRetentionRef = useRef("7");
   const applyPolicy = (policy: Policy) => {
     savedRetentionRef.current = String(policy.retention);
-    setAutoBackup(policy.enabled); setFrequency(policy.frequency); setRetention(String(policy.retention)); setPolicyError(policy.lastError || null);
+    setAutoBackup(policy.enabled); setFrequency(policy.frequency); setRetention(String(policy.retention)); setCopyFolder(policy.copyFolder ?? null); setPolicyError(policy.lastError || null);
   };
 
   // Load backups list
@@ -73,7 +75,7 @@ export default function Backup() {
     }
     setSettingsBusy(true);
     try {
-      await invoke("set_backup_policy", { policy: { enabled: autoBackup, frequency, retention: Number(retention), ...changes } });
+      await invoke("set_backup_policy", { policy: { enabled: autoBackup, frequency, retention: Number(retention), copyFolder, ...changes } });
       applyPolicy(await invoke<Policy>("get_backup_policy"));
       showNotification("Backup settings saved", "success");
       await loadBackups();
@@ -83,6 +85,14 @@ export default function Backup() {
       try { applyPolicy(await invoke<Policy>("get_backup_policy")); } catch { setRetention(savedRetentionRef.current); }
     }
     finally { setSettingsBusy(false); }
+  };
+  const handleChooseCopyFolder = async () => {
+    try {
+      const folder = await open({ directory: true, title: "Choose where to keep a second copy of each backup" });
+      if (typeof folder === "string") await savePolicy({ copyFolder: folder });
+    } catch (err) {
+      showError(err, { title: "Couldn't open the folder picker", message: "The second backup folder was not changed." });
+    }
   };
   const handleToggleAuto = () => void savePolicy({ enabled: !autoBackup });
   const handleFrequencyChange = (event: React.ChangeEvent<HTMLSelectElement>) => void savePolicy({ frequency: event.target.value });
@@ -117,10 +127,12 @@ export default function Backup() {
     } catch (err) {
       showError(err, {
         title: "Couldn't create the backup",
-        message: "The manual backup could not be written.",
-        guidance: "Make sure the computer has free disk space, then try again.",
+        message: "The manual backup was not completed.",
+        guidance: "Make sure there is free disk space and the second backup folder is connected, then try again.",
         onRetry: () => { void handleBackupNow(); },
       });
+      // The copy on this computer may have worked even if the second folder did not.
+      void loadBackups();
     } finally {
       setIsBackingUp(false);
     }
@@ -356,7 +368,7 @@ export default function Backup() {
           <div className="flex justify-between items-center">
             <div>
               <h4 className="font-bold text-on-surface text-sm">Automatic Backups</h4>
-              <p className="text-secondary text-xs mt-0.5">Run scheduled backups while the app is open. Manual and safety backups are retained until you delete them.</p>
+              <p className="text-secondary text-xs mt-0.5">Run scheduled backups while the app is open. Manual backups are kept until you delete them. The 5 newest safety backups (made before an import, restore or reset) are kept.</p>
             </div>
             <div>
               <button
@@ -421,6 +433,22 @@ export default function Backup() {
                 />
                 <span className="text-secondary text-sm font-medium">automatic backups</span>
               </div>
+            </div>
+          </div>
+
+          <div className="h-[2px] bg-outline-variant" />
+
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <h4 className="font-bold text-on-surface text-sm">Second copy</h4>
+              <p className="text-secondary text-xs mt-0.5">
+                Backups are stored on this computer, so they are lost if it breaks or is stolen. Choose a USB drive or a private cloud folder to keep another copy. The copies contain student records.
+              </p>
+              <p className="mt-1.5 break-all text-xs font-bold text-on-surface">{copyFolder ?? "No second folder chosen"}</p>
+            </div>
+            <div className="flex gap-2">
+              {copyFolder && <button type="button" className="btn-secondary" disabled={settingsBusy || isLoading} onClick={() => void savePolicy({ copyFolder: null })}>Stop copying</button>}
+              <button type="button" className="btn-secondary" disabled={settingsBusy || isLoading} onClick={() => void handleChooseCopyFolder()}>Choose folder</button>
             </div>
           </div>
         </div>

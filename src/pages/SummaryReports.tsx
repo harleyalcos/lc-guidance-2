@@ -1,3 +1,4 @@
+import { GRADE_GROUPS } from "../utils/caseText";
 import { showError } from "../components/AppDialogs";
 import LoadErrorPanel from "../components/LoadErrorPanel";
 import { useState, useEffect, useMemo, useRef } from "react";
@@ -343,7 +344,7 @@ export default function SummaryReports() {
 
                         {isGradeDropdownOpen && (
                           <div className="absolute left-0 top-full z-30 mt-2 w-full overflow-hidden rounded-xl border border-outline-variant bg-surface dark:bg-surface-container p-1.5 shadow-lg filter-dropdown-enter">
-                            {["Grade 7", "Grade 8", "Grade 9", "Grade 10", "Grade 11", "Grade 12"].map((grade) => {
+                            {GRADE_GROUPS.map((grade) => {
                               const isSelected = selectedGrade === grade;
                               return (
                                 <button
