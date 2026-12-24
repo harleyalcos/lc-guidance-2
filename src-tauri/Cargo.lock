@@ -2112,7 +2112,7 @@ dependencies = [
 
 [[package]]
 name = "lc-guidance"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "argon2",
  "base64 0.22.1",
