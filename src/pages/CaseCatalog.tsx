@@ -1,6 +1,7 @@
+import { gradeGroup } from "../utils/caseText";
 import { showError } from "../components/AppDialogs";
 import { explainError } from "../utils/errors";
-import { normalizeGrade, caseDay } from "../utils/caseValues";
+import { caseDay } from "../utils/caseValues";
 import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate, useLocation } from "react-router-dom";
@@ -897,7 +898,7 @@ export default function CaseCatalog() {
       // 1. Scope filter
       if (options.scope === "specific") {
         const studentLevel = parseStudents(c.students)[0]?.level || c.level;
-        if (!studentLevel || normalizeGrade(studentLevel) !== normalizeGrade(options.selectedGrade)) {
+        if (gradeGroup(studentLevel) !== options.selectedGrade) {
           return false;
         }
       }
@@ -1204,10 +1205,11 @@ export default function CaseCatalog() {
         if (options.columns.proofsCount) {
           const proofsFolder = zip.folder("attached_proofs");
           // Unreadable attachments are reported to the user after export instead of failing the whole ZIP.
-          targetCases.forEach((c) => {
-            if (c.proofs) {
+          for (const c of targetCases) {
+            if (getProofsCount(c) !== "0") {
               try {
-                const parsedProofs = JSON.parse(c.proofs);
+                // Lists do not include the photos themselves.
+                const parsedProofs = JSON.parse((await invoke<CaseRecord>("get_case", { id: c.id })).proofs);
                 if (Array.isArray(parsedProofs) && parsedProofs.length > 0) {
                   const caseIdStr = `#${c.id.toString().padStart(4, "0")}`;
                   const safeName = getStudentFullName(c).replace(/[\r\n,]+/g, "_").replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -1235,7 +1237,7 @@ export default function CaseCatalog() {
                 skippedProofs += 1;
               }
             }
-          });
+          }
         }
 
         // 2. Add update_history/ folder if Update History is checked

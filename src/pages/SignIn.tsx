@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import lcLogo from "../assets/lc-logo.png";
 import { showError } from "../components/AppDialogs";
+import RecoveryCodeCard from "../components/RecoveryCodeCard";
 
 interface SignInProps {
   isSetupComplete: boolean;
@@ -27,6 +28,8 @@ export default function SignIn({ isSetupComplete, onSetupComplete, onSignIn }: S
   const [smtpPassword, setSmtpPassword] = useState("");
   const [recoveryEmail, setRecoveryEmail] = useState("");
   const [resetStep, setResetStep] = useState<ResetStep>("request");
+  const [newRecoveryCode, setNewRecoveryCode] = useState<string | null>(null);
+  const [recoveryCode, setRecoveryCode] = useState("");
   const [otp, setOtp] = useState("");
   const [newPin, setNewPin] = useState("");
   const [confirmNewPin, setConfirmNewPin] = useState("");
@@ -121,14 +124,13 @@ export default function SignIn({ isSetupComplete, onSetupComplete, onSignIn }: S
         return;
       }
       if (configureEmail && !emailReceived) { showToast("error", "Confirm that you received the test email first."); return; }
-      await invoke("complete_setup", {
+      const code = await invoke<string>("complete_setup", {
         pin: setupPin,
         smtpEmail: configureEmail ? smtpEmail.trim() : "",
         smtpPassword: configureEmail ? cleanAppPassword(smtpPassword) : "",
         recoveryEmail: configureEmail ? recoveryEmail.trim() : "",
       });
-      onSetupComplete();
-      showToast("success", "Setup complete. Sign in with your new PIN.");
+      setNewRecoveryCode(code);
     } catch (err) {
       const sendingTest = configureEmail && !testEmailSent;
       showError(err, sendingTest ? {
@@ -156,8 +158,27 @@ export default function SignIn({ isSetupComplete, onSetupComplete, onSignIn }: S
       showError(err, {
         title: "Couldn't send the reset code",
         message: "The reset code email could not be sent.",
-        guidance: "Check the internet connection and try again in a minute. If email recovery was never set up, contact the school IT administrator.",
+        guidance: "Check the internet connection and try again in a minute, or use the recovery code you wrote down during setup.",
       });
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleVerifyRecoveryCode = async (e: FormEvent) => {
+    e.preventDefault();
+    clearToast();
+    setIsBusy(true);
+    try {
+      if (await invoke<boolean>("verify_recovery_code", { code: recoveryCode })) {
+        setRecoveryCode("");
+        setResetStep("new-pin");
+        showToast("success", "Code accepted. Set a new PIN.");
+      } else {
+        showToast("error", "That recovery code is not correct. Check each letter and number.");
+      }
+    } catch (err) {
+      showError(err, { title: "Couldn't use the recovery code", message: "The recovery code could not be checked.", guidance: "Use the reset code sent by email instead, or contact the school IT administrator." });
     } finally {
       setIsBusy(false);
     }
@@ -217,7 +238,7 @@ export default function SignIn({ isSetupComplete, onSetupComplete, onSignIn }: S
       showError(err, {
         title: "Couldn't reset the PIN",
         message: "The new PIN could not be saved.",
-        guidance: "If the verification expired, go back and request a new reset code.",
+        guidance: "If the verification expired, start over and enter your code again.",
       });
     } finally {
       setIsBusy(false);
@@ -300,12 +321,24 @@ export default function SignIn({ isSetupComplete, onSetupComplete, onSignIn }: S
             </p>
           </div>
 
-          {!isSetupComplete ? (
+          {newRecoveryCode ? (
+            <div className="p-8 pt-6">
+              <h2 className="text-base font-bold text-on-surface mb-3">Your recovery code</h2>
+              <RecoveryCodeCard
+                code={newRecoveryCode}
+                onDone={() => {
+                  setNewRecoveryCode(null);
+                  onSetupComplete();
+                  showToast("success", "Setup complete. Sign in with your new PIN.");
+                }}
+              />
+            </div>
+          ) : !isSetupComplete ? (
             <form onSubmit={handleSetup} className="p-8 pt-6">
               <div className="mb-5">
                 <h2 className="text-base font-bold text-on-surface">First Launch Setup</h2>
                 <p className="text-xs text-secondary mt-1">
-                  Create a 6-digit PIN to start. You can configure email recovery now or later in Settings. Keep the PIN in a safe place; email reset is unavailable until recovery is configured.
+                  Create a 6-digit PIN to start. Next, you will get a recovery code to write down in case the PIN is forgotten. Email recovery is optional and can be set up later in Settings.
                 </p>
               </div>
               <div className="space-y-4">
@@ -360,13 +393,21 @@ export default function SignIn({ isSetupComplete, onSetupComplete, onSignIn }: S
             <div className="p-8 pt-6">
               <div className="mb-5">
                 <h2 className="text-base font-bold text-on-surface">Reset PIN</h2>
-                <p className="text-xs text-secondary mt-1">A 6-digit code will be sent to the saved recovery email.</p>
+                <p className="text-xs text-secondary mt-1">{resetStep === "request" ? "Use the recovery code you wrote down during setup, or get a code by email." : resetStep === "verify" ? "Enter the 6-digit code sent to the recovery email." : "Choose a new 6-digit PIN."}</p>
               </div>
               {resetStep === "request" && (
                 <div className="space-y-4">
-                  <button type="button" disabled={isBusy} onClick={handleRequestOtp} className="btn-primary w-full">
+                  <form onSubmit={handleVerifyRecoveryCode} className="space-y-3">
+                    <label className="font-label-caps text-label-caps text-secondary block" htmlFor="recovery-code">Recovery Code</label>
+                    <input id="recovery-code" type="text" autoFocus autoComplete="off" spellCheck={false} value={recoveryCode} onChange={(e) => setRecoveryCode(e.target.value.toUpperCase())} className={`${inputClass} font-data-mono text-center tracking-wider`} placeholder="XXXX-XXXX-XXXX-XXXX" />
+                    <button type="submit" disabled={isBusy || recoveryCode.replace(/[^A-Z0-9]/g, "").length !== 16} className="btn-primary w-full">
+                      <span className="material-symbols-outlined text-[18px]">key</span>
+                      <span>{isBusy ? "Please wait..." : "Use Recovery Code"}</span>
+                    </button>
+                  </form>
+                  <button type="button" disabled={isBusy} onClick={handleRequestOtp} className="btn-secondary w-full">
                     <span className="material-symbols-outlined text-[18px]">send</span>
-                    <span>{isBusy ? "Sending Code..." : "Send Reset Code"}</span>
+                    <span>{isBusy ? "Please wait..." : "Email a Reset Code"}</span>
                   </button>
                   <button type="button" onClick={() => setShowReset(false)} className="w-full text-xs font-bold text-secondary hover:text-primary">
                     Back to sign in

@@ -1,3 +1,5 @@
+import { CASE_CATEGORIES } from "../utils/caseCategorization";
+import { ADVISER_LIMIT, CASE_TITLE_LIMIT, CASE_TYPE_LIMIT, DESCRIPTION_LIMIT, GRADE_LEVEL_LIMIT, GRADE_LEVEL_OPTIONS, SANCTION_LIMIT, SECTION_LIMIT, capitalizeWords, collapseSpaces, normalizeCaseType, normalizeGradeLevel, normalizeMiddleInitial } from "../utils/caseText";
 import { showError } from "./AppDialogs";
 import { explainError } from "../utils/errors";
 import { applyCaseChanges, CaseChange } from "../utils/caseChanges";
@@ -30,76 +32,6 @@ type StudentInfo = {
 };
 
 // ── Case category data ──────────────────────────────────────────────────────
-const CASE_CATEGORIES = [
-  {
-    id: "academic",
-    label: "Academic",
-    color: "#185FA5",
-    bg: "#E6F1FB",
-    border: "#B5D4F4",
-    cases: [
-      "Poor academic performance",
-      "Learning difficulties",
-      "Study skills & habits",
-      "Absenteeism / tardiness",
-      "Course selection",
-      "Dropout prevention",
-    ],
-  },
-  {
-    id: "personal",
-    label: "Personal / Social",
-    color: "#0F6E56",
-    bg: "#E1F5EE",
-    border: "#9FE1CB",
-    cases: [
-      "Peer relationship issues",
-      "Family problems",
-      "Self-esteem & identity",
-      "Adjustment difficulties",
-      "Grief & loss",
-      "Gender & sexuality",
-      "Substance use",
-      "Social media issues",
-    ],
-  },
-  {
-    id: "behavioural",
-    label: "Behavioural",
-    color: "#854F0B",
-    bg: "#FAEEDA",
-    border: "#FAC775",
-    cases: [
-      "Defiance / non-compliance",
-      "Classroom disruption",
-      "Bullying",
-      "Truancy / skipping",
-      "Vandalism / property damage",
-      "Theft & dishonesty",
-      "Inappropriate language",
-      "Gang-related behaviour",
-      "Substance possession",
-    ],
-  },
-  {
-    id: "crisis",
-    label: "Crisis, Violence & Mental Health",
-    color: "#A32D2D",
-    bg: "#FCEBEB",
-    border: "#F7C1C1",
-    cases: [
-      "Physical fighting",
-      "Assault on staff",
-      "Weapons possession",
-      "Threats & intimidation",
-      "Self-harm & suicide risk",
-      "Sexual harassment",
-      "Anxiety & depression",
-      "Trauma & abuse",
-      "Crisis intervention",
-    ],
-  },
-];
 
 const PROGRESS_OPTIONS = [
   {
@@ -136,13 +68,7 @@ const PROGRESS_OPTIONS = [
   },
 ];
 
-const GRADE_LEVEL_OPTIONS = ["Grade 7", "Grade 8", "Grade 9", "Grade 10", "Grade 11", "Grade 12"];
 const ROLE_OPTIONS = ["Respondent", "Complainant / Subject"];
-const TEXT_FIELD_LIMIT = 250;
-const CASE_TITLE_LIMIT = 50;
-const ADVISER_LIMIT = 50;
-const GRADE_LEVEL_LIMIT = 8;
-const CASE_TYPE_LIMIT = 50;
 const MODAL_EXIT_MS = 200;
 const OTHER_CASE_CATEGORY = {
   id: "other",
@@ -203,32 +129,6 @@ const emptyFormData = () => ({
   uploadedProofs: [] as ProofItem[],
 });
 
-const collapseSpaces = (value: string) => value.replace(/\s+/g, " ").trim();
-
-const capitalizeWords = (value: string) =>
-  collapseSpaces(value)
-    .split(" ")
-    .map((word) => word ? word.charAt(0).toUpperCase() + word.slice(1).toLowerCase() : "")
-    .join(" ");
-
-const autoCapitalize = (val: string) => {
-  return val.replace(/(^|\s)\p{L}/gu, (match) => match.toUpperCase());
-};
-
-const normalizeCaseType = (value: string) => capitalizeWords(value).slice(0, CASE_TYPE_LIMIT);
-
-const normalizeMiddleInitial = (value: string) => value.replace(/\s+/g, "").toUpperCase();
-
-const normalizeGradeLevel = (value: string) => {
-  const cleaned = collapseSpaces(value);
-  const match = cleaned.match(/^(?:grade\s*)?(\d{1,2})$/i);
-  if (match) {
-    const grade = Number(match[1]);
-    if (grade >= 7 && grade <= 12) return `Grade ${grade}`;
-  }
-  return capitalizeWords(cleaned).slice(0, GRADE_LEVEL_LIMIT);
-};
-
 const normalizeRole = (value: string | undefined, fallback = "") => {
   const normalized = capitalizeWords(value ?? "");
   const lower = normalized.toLowerCase();
@@ -245,21 +145,21 @@ const isRespondent = (student: StudentInfo) => normalizeRole(student.role, "Resp
 const getFieldLimit = (key: string) => {
   if (key === "adviser") return ADVISER_LIMIT;
   if (key === "level") return GRADE_LEVEL_LIMIT;
+  if (key === "section") return SECTION_LIMIT;
   if (key === "case") return CASE_TYPE_LIMIT;
   return undefined;
 };
 
-
-
 const normalizeStudentInfo = (data: ReturnType<typeof emptyFormData>) => ({
   ...data,
-  title: capitalizeWords(data.title).slice(0, CASE_TITLE_LIMIT),
+  title: capitalizeWords(data.title),
   firstName: capitalizeWords(data.firstName),
   lastName: capitalizeWords(data.lastName),
   middleInitial: normalizeMiddleInitial(data.middleInitial),
   level: normalizeGradeLevel(data.level),
-  adviser: capitalizeWords(data.adviser).slice(0, ADVISER_LIMIT),
-  sanction: data.sanction.slice(0, TEXT_FIELD_LIMIT),
+  section: collapseSpaces(data.section ?? ""),
+  adviser: capitalizeWords(data.adviser),
+  sanction: data.sanction,
   role: data.additionalStudents.length === 0 ? "Respondent" : normalizeRole(data.role, "Respondent"),
   additionalStudents: data.additionalStudents.map((student) => normalizeStudent(student)),
 });
@@ -270,8 +170,9 @@ const normalizeStudent = (student: StudentInfo): StudentInfo => ({
   lastName: capitalizeWords(student.lastName),
   middleInitial: normalizeMiddleInitial(student.middleInitial),
   level: normalizeGradeLevel(student.level),
-  adviser: capitalizeWords(student.adviser).slice(0, ADVISER_LIMIT),
-  sanction: (student.sanction ?? "").slice(0, TEXT_FIELD_LIMIT),
+  section: collapseSpaces(student.section ?? ""),
+  adviser: capitalizeWords(student.adviser),
+  sanction: (student.sanction ?? ""),
   role: normalizeRole(student.role, "Respondent"),
 });
 
@@ -400,7 +301,7 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
           setFormData({
             ...base,
             role: normalizeRole(parsed.role, "Respondent"),
-            title: (parsed.title ?? "").slice(0, CASE_TITLE_LIMIT),
+            title: (parsed.title ?? ""),
             sanction: parsed.sanction ?? "",
             additionalStudents: Array.isArray(parsed.additionalStudents)
               ? parsed.additionalStudents.map((student: StudentInfo) => ({ ...emptyStudentInfo(), ...student, sanction: student.sanction ?? "", role: normalizeRole(student.role) }))
@@ -431,8 +332,6 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
   const handleSelectCase = (categoryId: string, caseName: string) => {
     setFormData((p) => ({ ...p, case: caseName, caseCategory: categoryId }));
   };
-
-
 
   const handleUploadProof = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -471,14 +370,7 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
   };
 
   const handleAdditionalStudentChange = (index: number, field: keyof StudentInfo, value: string) => {
-    let processedValue = value;
-    if (field === "firstName" || field === "lastName" || field === "adviser") {
-      processedValue = autoCapitalize(value);
-    } else if (field === "middleInitial") {
-      processedValue = value.replace(/\s+/g, "").toUpperCase();
-    }
-    if (field === "adviser") processedValue = processedValue.slice(0, ADVISER_LIMIT);
-    if (field === "level") processedValue = processedValue.slice(0, GRADE_LEVEL_LIMIT);
+    const processedValue = field === "middleInitial" ? normalizeMiddleInitial(value) : value;
 
     setFormData((p) => ({
       ...p,
@@ -497,7 +389,7 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
           return { ...student, [field]: capitalizeWords(student[field]) };
         }
         if (field === "adviser") {
-          return { ...student, adviser: capitalizeWords(student.adviser).slice(0, ADVISER_LIMIT) };
+          return { ...student, adviser: capitalizeWords(student.adviser) };
         }
         if (field === "middleInitial") return { ...student, middleInitial: normalizeMiddleInitial(student.middleInitial) };
         if (field === "level") return { ...student, level: normalizeGradeLevel(student.level) };
@@ -536,9 +428,6 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
     }
     if (currentStep === 2) {
       const normalized = normalizeStudentInfo(formData);
-      if (!normalized.date) {
-        normalized.date = getTodayDateTimeString();
-      }
       setFormData(normalized);
       const requiredFields = [
         normalized.lastName,
@@ -549,9 +438,13 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
         showToast("Please fill out all required fields before continuing.");
         return;
       }
+      if (!normalized.date) {
+        showToast("Choose the date the incident happened.");
+        return;
+      }
     }
     if (currentStep === 3 && formData.additionalStudents.length > 0) {
-      const normalizedTitle = capitalizeWords(formData.title).slice(0, CASE_TITLE_LIMIT);
+      const normalizedTitle = capitalizeWords(formData.title);
       setFormData((p) => ({ ...p, title: normalizedTitle }));
       if (!normalizedTitle) {
         showToast("Case Title is required when multiple students are involved.");
@@ -594,6 +487,11 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
       normalized.additionalStudents.some((student) => !isStudentComplete(student))
     ) {
       showToast("Please fill out all required fields before filing.");
+      setCurrentStep(2);
+      return;
+    }
+    if (!normalized.date) {
+      showToast("Choose the date the incident happened.");
       setCurrentStep(2);
       return;
     }
@@ -648,8 +546,8 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
               date: normalized.date,
               dateFiled,
               case: normalized.case.trim(),
-              description: normalized.description.trim().slice(0, TEXT_FIELD_LIMIT),
-              sanction: student.sanction.trim().slice(0, TEXT_FIELD_LIMIT),
+              description: normalized.description.trim(),
+              sanction: student.sanction.trim(),
               progress: normalized.progress,
               proofs,
               title: isGroupedCase ? normalized.title.trim() : "",
@@ -665,8 +563,8 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
             date: normalized.date,
             dateFiled,
             case: normalized.case.trim(),
-            description: normalized.description.trim().slice(0, TEXT_FIELD_LIMIT),
-            sanction: students[0].sanction.trim().slice(0, TEXT_FIELD_LIMIT),
+            description: normalized.description.trim(),
+            sanction: students[0].sanction.trim(),
             progress: normalized.progress,
             proofs,
             title: "",
@@ -778,7 +676,7 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                   placeholder="Select a case type below, or type a custom description."
                   value={formData.case}
                   maxLength={CASE_TYPE_LIMIT}
-                  onChange={(e) => setFormData((p) => ({ ...p, case: e.target.value.slice(0, CASE_TYPE_LIMIT), caseCategory: "custom" }))}
+                  onChange={(e) => setFormData((p) => ({ ...p, case: e.target.value, caseCategory: "custom" }))}
                   onBlur={() => setFormData((p) => {
                     const normalizedCase = normalizeCaseType(p.case);
                     const matchedCategory = getCategoryForCase(normalizedCase);
@@ -893,7 +791,49 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                 </div>
               </div>
 
-
+              {/* Incident date */}
+              <div className="bg-surface rounded-xl border border-outline-variant p-5">
+                <p className="flex items-center gap-1.5 text-[10px] font-bold text-secondary uppercase tracking-widest mb-3">
+                  Incident date
+                  <span className="material-symbols-outlined text-error" style={{ fontSize: 10 }}>emergency</span>
+                </p>
+                <div className="flex flex-wrap items-center gap-3">
+                  <DatePicker
+                    value={formData.date.split("T")[0]}
+                    max={getTodayDateString()}
+                    placeholder="When did it happen?"
+                    className="w-[220px]"
+                    align="left"
+                    onChange={(day) => setFormData((p) => {
+                      const time = p.date.split("T")[1];
+                      return { ...p, date: day && time ? `${day}T${time}` : day };
+                    })}
+                  />
+                  {formData.date.split("T")[0] !== getTodayDateString() && (
+                    <button
+                      type="button"
+                      onClick={() => setFormData((p) => ({ ...p, date: getTodayDateString() }))}
+                      className="btn-secondary"
+                    >
+                      Today
+                    </button>
+                  )}
+                  {formData.date && (
+                    <label className="flex items-center gap-2 text-xs font-medium text-secondary">
+                      Time (optional)
+                      <input
+                        type="time"
+                        value={formData.date.split("T")[1]?.slice(0, 5) ?? ""}
+                        onChange={(e) => setFormData((p) => {
+                          const day = p.date.split("T")[0];
+                          return { ...p, date: e.target.value ? `${day}T${e.target.value}` : day };
+                        })}
+                        className="bg-surface-container-low border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm text-on-surface focus:ring-2 focus:ring-primary focus:outline-none"
+                      />
+                    </label>
+                  )}
+                </div>
+              </div>
 
               {/* Student block */}
               <div className="bg-surface rounded-xl border border-outline-variant p-5">
@@ -908,7 +848,7 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                       <input
                         type="text" placeholder="e.g. Dela Cruz"
                         value={formData.lastName}
-                        onChange={(e) => setFormData({ ...formData, lastName: autoCapitalize(e.target.value) })}
+                        onChange={(e) => setFormData({ ...formData, lastName: e.target.value })}
                         onBlur={() => setFormData((p) => ({ ...p, lastName: capitalizeWords(p.lastName) }))}
                         className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-2 px-3 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
                       />
@@ -921,7 +861,7 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                       <input
                         type="text" placeholder="e.g. Juan"
                         value={formData.firstName}
-                        onChange={(e) => setFormData({ ...formData, firstName: autoCapitalize(e.target.value) })}
+                        onChange={(e) => setFormData({ ...formData, firstName: e.target.value })}
                         onBlur={() => setFormData((p) => ({ ...p, firstName: capitalizeWords(p.firstName) }))}
                         className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-2 px-3 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
                       />
@@ -955,22 +895,36 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                       />
                     </div>
                   </div>
-                  <div>
-                    <label className="flex items-center gap-1.5 text-xs font-bold text-secondary uppercase tracking-wider mb-1.5">
-                      Grade level
-                    </label>
-                    <input
-                      type="text" placeholder="e.g. Grade 10"
-                      list="grade-level-options"
-                      value={formData.level}
-                      maxLength={GRADE_LEVEL_LIMIT}
-                      onChange={(e) => setFormData({ ...formData, level: e.target.value.slice(0, GRADE_LEVEL_LIMIT) })}
-                      onBlur={() => setFormData((p) => ({ ...p, level: normalizeGradeLevel(p.level) }))}
-                      className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-2 px-3 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
-                    />
-                    <p className="mt-1 text-right text-[10px] font-medium text-secondary">
-                      {formData.level.length}/{GRADE_LEVEL_LIMIT}
-                    </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="flex items-center gap-1.5 text-xs font-bold text-secondary uppercase tracking-wider mb-1.5">
+                        Grade level
+                      </label>
+                      <input
+                        type="text" placeholder="e.g. Grade 10"
+                        list="grade-level-options"
+                        value={formData.level}
+                        maxLength={GRADE_LEVEL_LIMIT}
+                        onChange={(e) => setFormData({ ...formData, level: e.target.value })}
+                        onBlur={() => setFormData((p) => ({ ...p, level: normalizeGradeLevel(p.level) }))}
+                        className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-2 px-3 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
+                      />
+                      <p className="mt-1 text-right text-[10px] font-medium text-secondary">
+                        {formData.level.length}/{GRADE_LEVEL_LIMIT}
+                      </p>
+                    </div>
+                    <div>
+                      <label className="flex items-center gap-1.5 text-xs font-bold text-secondary uppercase tracking-wider mb-1.5">
+                        Section
+                      </label>
+                      <input
+                        type="text" placeholder="e.g. Rizal"
+                        value={formData.section}
+                        maxLength={SECTION_LIMIT}
+                        onChange={(e) => setFormData({ ...formData, section: e.target.value })}
+                        className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-2 px-3 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
+                      />
+                    </div>
                   </div>
                   <div>
                     <label className="flex items-center gap-1.5 text-xs font-bold text-secondary uppercase tracking-wider mb-1.5">
@@ -980,8 +934,8 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                       type="text" placeholder="e.g. Mr. Santos"
                       value={formData.adviser}
                       maxLength={ADVISER_LIMIT}
-                      onChange={(e) => setFormData({ ...formData, adviser: autoCapitalize(e.target.value).slice(0, ADVISER_LIMIT) })}
-                      onBlur={() => setFormData((p) => ({ ...p, adviser: capitalizeWords(p.adviser).slice(0, ADVISER_LIMIT) }))}
+                      onChange={(e) => setFormData({ ...formData, adviser: e.target.value })}
+                      onBlur={() => setFormData((p) => ({ ...p, adviser: capitalizeWords(p.adviser) }))}
                       className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-2 px-3 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
                     />
                     <p className="mt-1 text-right text-[10px] font-medium text-secondary">
@@ -996,12 +950,12 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                       rows={3}
                       placeholder="Describe the sanction or action taken…"
                       value={formData.sanction}
-                      maxLength={TEXT_FIELD_LIMIT}
-                      onChange={(e) => setFormData({ ...formData, sanction: e.target.value.slice(0, TEXT_FIELD_LIMIT) })}
+                      maxLength={SANCTION_LIMIT}
+                      onChange={(e) => setFormData({ ...formData, sanction: e.target.value })}
                       className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-2 px-3 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none resize-none"
                     />
                     <p className="mt-1 text-right text-[10px] font-medium text-secondary">
-                      {formData.sanction.length}/{TEXT_FIELD_LIMIT}
+                      {formData.sanction.length}/{SANCTION_LIMIT}
                     </p>
                   </div>
                 </div>
@@ -1037,7 +991,7 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                         <input
                           type="text" placeholder="e.g. Dela Cruz"
                           value={student.lastName}
-                          onChange={(e) => handleAdditionalStudentChange(index, "lastName", autoCapitalize(e.target.value))}
+                          onChange={(e) => handleAdditionalStudentChange(index, "lastName", e.target.value)}
                           onBlur={() => handleAdditionalStudentBlur(index, "lastName")}
                           className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-2 px-3 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
                         />
@@ -1050,7 +1004,7 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                         <input
                           type="text" placeholder="e.g. Juan"
                           value={student.firstName}
-                          onChange={(e) => handleAdditionalStudentChange(index, "firstName", autoCapitalize(e.target.value))}
+                          onChange={(e) => handleAdditionalStudentChange(index, "firstName", e.target.value)}
                           onBlur={() => handleAdditionalStudentBlur(index, "firstName")}
                           className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-2 px-3 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
                         />
@@ -1079,22 +1033,36 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                         />
                       </div>
                     </div>
-                    <div>
-                      <label className="flex items-center gap-1.5 text-xs font-bold text-secondary uppercase tracking-wider mb-1.5">
-                        Grade level
-                      </label>
-                      <input
-                        type="text" placeholder="e.g. Grade 10"
-                        list="grade-level-options"
-                        value={student.level}
-                        maxLength={GRADE_LEVEL_LIMIT}
-                        onChange={(e) => handleAdditionalStudentChange(index, "level", e.target.value)}
-                        onBlur={() => handleAdditionalStudentBlur(index, "level")}
-                        className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-2 px-3 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
-                      />
-                      <p className="mt-1 text-right text-[10px] font-medium text-secondary">
-                        {student.level.length}/{GRADE_LEVEL_LIMIT}
-                      </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="flex items-center gap-1.5 text-xs font-bold text-secondary uppercase tracking-wider mb-1.5">
+                          Grade level
+                        </label>
+                        <input
+                          type="text" placeholder="e.g. Grade 10"
+                          list="grade-level-options"
+                          value={student.level}
+                          maxLength={GRADE_LEVEL_LIMIT}
+                          onChange={(e) => handleAdditionalStudentChange(index, "level", e.target.value)}
+                          onBlur={() => handleAdditionalStudentBlur(index, "level")}
+                          className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-2 px-3 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
+                        />
+                        <p className="mt-1 text-right text-[10px] font-medium text-secondary">
+                          {student.level.length}/{GRADE_LEVEL_LIMIT}
+                        </p>
+                      </div>
+                      <div>
+                        <label className="flex items-center gap-1.5 text-xs font-bold text-secondary uppercase tracking-wider mb-1.5">
+                          Section
+                        </label>
+                        <input
+                          type="text" placeholder="e.g. Rizal"
+                          value={student.section}
+                          maxLength={SECTION_LIMIT}
+                          onChange={(e) => handleAdditionalStudentChange(index, "section", e.target.value)}
+                          className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-2 px-3 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
+                        />
+                      </div>
                     </div>
                     <div>
                       <label className="flex items-center gap-1.5 text-xs font-bold text-secondary uppercase tracking-wider mb-1.5">
@@ -1104,7 +1072,7 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                         type="text" placeholder="e.g. Mr. Santos"
                         value={student.adviser}
                         maxLength={ADVISER_LIMIT}
-                        onChange={(e) => handleAdditionalStudentChange(index, "adviser", autoCapitalize(e.target.value))}
+                        onChange={(e) => handleAdditionalStudentChange(index, "adviser", e.target.value)}
                         onBlur={() => handleAdditionalStudentBlur(index, "adviser")}
                         className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-2 px-3 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
                       />
@@ -1120,12 +1088,12 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                         rows={3}
                         placeholder="Describe the sanction or action taken…"
                         value={student.sanction}
-                        maxLength={TEXT_FIELD_LIMIT}
-                        onChange={(e) => handleAdditionalStudentChange(index, "sanction", e.target.value.slice(0, TEXT_FIELD_LIMIT))}
+                        maxLength={SANCTION_LIMIT}
+                        onChange={(e) => handleAdditionalStudentChange(index, "sanction", e.target.value)}
                         className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-2 px-3 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none resize-none"
                       />
                       <p className="mt-1 text-right text-[10px] font-medium text-secondary">
-                        {student.sanction.length}/{TEXT_FIELD_LIMIT}
+                        {student.sanction.length}/{SANCTION_LIMIT}
                       </p>
                     </div>
                   </div>
@@ -1161,8 +1129,8 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                       placeholder="e.g. Class Incident"
                       value={formData.title}
                       maxLength={CASE_TITLE_LIMIT}
-                      onChange={(e) => setFormData({ ...formData, title: autoCapitalize(e.target.value.slice(0, CASE_TITLE_LIMIT)) })}
-                      onBlur={() => setFormData((p) => ({ ...p, title: capitalizeWords(p.title).slice(0, CASE_TITLE_LIMIT) }))}
+                      onChange={(e) => setFormData({ ...formData, title: e.target.value })}
+                      onBlur={() => setFormData((p) => ({ ...p, title: capitalizeWords(p.title) }))}
                       className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-2 px-3 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
                     />
                     <p className="mt-1 text-right text-[10px] font-medium text-secondary">
@@ -1244,12 +1212,12 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                   rows={4}
                   aria-label="Case description" placeholder="Write a brief description..."
                   value={formData.description}
-                  maxLength={TEXT_FIELD_LIMIT}
-                  onChange={(e) => setFormData({ ...formData, description: e.target.value.slice(0, TEXT_FIELD_LIMIT) })}
+                  maxLength={DESCRIPTION_LIMIT}
+                  onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                   className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-2 px-3 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none resize-none"
                 />
                 <p className="mt-1 text-right text-[10px] font-medium text-secondary">
-                  {formData.description.length}/{TEXT_FIELD_LIMIT}
+                  {formData.description.length}/{DESCRIPTION_LIMIT}
                 </p>
               </div>
             </div>
@@ -1293,7 +1261,7 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                       <input
                         type="text" value={formData.case}
                         maxLength={CASE_TYPE_LIMIT}
-                        onChange={(e) => setFormData({ ...formData, case: autoCapitalize(e.target.value).slice(0, CASE_TYPE_LIMIT) })}
+                        onChange={(e) => setFormData({ ...formData, case: e.target.value })}
                         onBlur={() => setFormData((p) => {
                           const normalizedCase = normalizeCaseType(p.case);
                           const matchedCategory = getCategoryForCase(normalizedCase);
@@ -1364,7 +1332,7 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                               value={formData.date.split('T')[1] || ""}
                               onChange={(e) => {
                                 const datePart = formData.date.split('T')[0] || getTodayDateString();
-                                setFormData({ ...formData, date: `${datePart}T${e.target.value}` });
+                                setFormData({ ...formData, date: e.target.value ? `${datePart}T${e.target.value}` : datePart });
                               }}
                               className="w-[180px] bg-surface-container border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm focus:ring-2 focus:ring-primary focus:outline-none"
                             />
@@ -1433,19 +1401,11 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                         ) : (
                           <>
                             <input type="text" value={(formData as any)[key]}
-                              list={key === "level" ? "grade-level-options" : key === "section" ? "section-options" : undefined}
+                              list={key === "level" ? "grade-level-options" : undefined}
                               maxLength={getFieldLimit(key)}
                               onChange={(e) => {
-                                const val = e.target.value;
-                                let processed = val;
-                                if (key === "firstName" || key === "lastName" || key === "adviser") {
-                                  processed = autoCapitalize(val);
-                                } else if (key === "middleInitial") {
-                                  processed = val.replace(/\s+/g, "").toUpperCase();
-                                }
-                                const limit = getFieldLimit(key);
-                                const finalVal = limit ? processed.slice(0, limit) : processed;
-                                setFormData((p) => ({ ...p, [key]: finalVal }));
+                                const value = key === "middleInitial" ? normalizeMiddleInitial(e.target.value) : e.target.value;
+                                setFormData((p) => ({ ...p, [key]: value }));
                               }}
                               className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm text-on-surface focus:ring-2 focus:ring-primary focus:outline-none"
                             />
@@ -1466,12 +1426,12 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                     {isEditingReview ? (
                       <>
                         <textarea value={formData.sanction} rows={2}
-                          maxLength={TEXT_FIELD_LIMIT}
-                          onChange={(e) => setFormData({ ...formData, sanction: e.target.value.slice(0, TEXT_FIELD_LIMIT) })}
+                          maxLength={SANCTION_LIMIT}
+                          onChange={(e) => setFormData({ ...formData, sanction: e.target.value })}
                           className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm text-on-surface focus:ring-2 focus:ring-primary focus:outline-none resize-none"
                         />
                         <p className="mt-1 text-right text-[10px] font-medium text-secondary">
-                          {formData.sanction.length}/{TEXT_FIELD_LIMIT}
+                          {formData.sanction.length}/{SANCTION_LIMIT}
                         </p>
                       </>
                     ) : (
@@ -1528,7 +1488,7 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                               <input
                                 type="text"
                                 value={(student as any)[key]}
-                                list={key === "level" ? "grade-level-options" : key === "section" ? "section-options" : undefined}
+                                list={key === "level" ? "grade-level-options" : undefined}
                                 maxLength={getFieldLimit(key)}
                                 onChange={(e) => handleAdditionalStudentChange(index, key as keyof StudentInfo, e.target.value)}
                                 onBlur={() => handleAdditionalStudentBlur(index, key as keyof StudentInfo)}
@@ -1553,12 +1513,12 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                           <textarea
                             value={student.sanction}
                             rows={2}
-                            maxLength={TEXT_FIELD_LIMIT}
-                            onChange={(e) => handleAdditionalStudentChange(index, "sanction", e.target.value.slice(0, TEXT_FIELD_LIMIT))}
+                            maxLength={SANCTION_LIMIT}
+                            onChange={(e) => handleAdditionalStudentChange(index, "sanction", e.target.value)}
                             className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm text-on-surface focus:ring-2 focus:ring-primary focus:outline-none resize-none"
                           />
                           <p className="mt-1 text-right text-[10px] font-medium text-secondary">
-                            {student.sanction.length}/{TEXT_FIELD_LIMIT}
+                            {student.sanction.length}/{SANCTION_LIMIT}
                           </p>
                         </>
                       ) : (
@@ -1603,12 +1563,12 @@ export default function FileNewCaseModal({ isOpen, onClose, onCaseFiled }: FileN
                       <textarea
                         value={formData.description}
                         rows={3}
-                        maxLength={TEXT_FIELD_LIMIT}
-                        onChange={(e) => setFormData({ ...formData, description: e.target.value.slice(0, TEXT_FIELD_LIMIT) })}
+                        maxLength={DESCRIPTION_LIMIT}
+                        onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                         className="w-full bg-surface-container-low border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm text-on-surface focus:ring-2 focus:ring-primary focus:outline-none resize-none"
                       />
                       <p className="mt-1 text-right text-[10px] font-medium text-secondary">
-                        {formData.description.length}/{TEXT_FIELD_LIMIT}
+                        {formData.description.length}/{DESCRIPTION_LIMIT}
                       </p>
                     </>
                   ) : (

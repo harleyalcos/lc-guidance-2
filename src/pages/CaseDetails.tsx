@@ -1,3 +1,4 @@
+import { ADVISER_LIMIT, CASE_TITLE_LIMIT, CASE_TYPE_LIMIT, DESCRIPTION_LIMIT, GRADE_LEVEL_LIMIT, GRADE_LEVEL_OPTIONS, SANCTION_LIMIT, SECTION_LIMIT, capitalizeWords, caseNumber, collapseSpaces, normalizeCaseType, normalizeGradeLevel, normalizeMiddleInitial } from "../utils/caseText";
 import { explainError } from "../utils/errors";
 import { showError } from "../components/AppDialogs";
 import { parseLocalDay } from "../utils/dates";
@@ -6,7 +7,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useNavigate } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
-import html2pdf from "html2pdf.js";
+import { exportPagesToPdf } from "../utils/pdfExport";
 import lcOfficialLogo from "../assets/lc-official-logo.jpg";
 import guidanceLogo from "../assets/guidance-logo.png";
 
@@ -26,22 +27,13 @@ const parseStudents = (studentsStr: string): StudentInfo[] => {
   }
 };
 
-
-
 interface ProofItem {
   name: string;
   data: string;
   created_at: string;
 }
 
-const GRADE_LEVEL_OPTIONS = ["Grade 7", "Grade 8", "Grade 9", "Grade 10", "Grade 11", "Grade 12"];
 const SECTION_OPTIONS = ["A", "B", "C", "D", "E", "F", "G", "STEM", "ABM", "HUMSS", "GAS"];
-const TEXT_FIELD_LIMIT = 250;
-const CASE_TITLE_LIMIT = 50;
-const ADVISER_LIMIT = 50;
-const GRADE_LEVEL_LIMIT = 8;
-const SECTION_LIMIT = 10;
-const CASE_TYPE_LIMIT = 50;
 const MODAL_EXIT_MS = 200;
 const CASE_TYPE_OPTIONS = [
   "Poor academic performance",
@@ -121,39 +113,6 @@ const getTodayDateString = () => {
   return `${yyyy}-${mm}-${dd}`;
 };
 
-const collapseSpaces = (value: string) => value.replace(/\s+/g, " ").trim();
-
-const capitalizeWords = (value: string) =>
-  collapseSpaces(value)
-    .split(" ")
-    .map((word) => word ? word.charAt(0).toUpperCase() + word.slice(1).toLowerCase() : "")
-    .join(" ");
-
-const autoCapitalize = (val: string) => {
-  return val.replace(/(^|\s)\p{L}/gu, (match) => match.toUpperCase());
-};
-
-const normalizeCaseType = (value: string) => capitalizeWords(value).slice(0, CASE_TYPE_LIMIT);
-
-const normalizeMiddleInitial = (value: string) => value.replace(/\s+/g, "").toUpperCase();
-
-const normalizeGradeLevel = (value: string) => {
-  const cleaned = collapseSpaces(value);
-  const match = cleaned.match(/^(?:grade\s*)?(\d{1,2})$/i);
-  if (match) {
-    const grade = Number(match[1]);
-    if (grade >= 7 && grade <= 12) return `Grade ${grade}`.slice(0, GRADE_LEVEL_LIMIT);
-  }
-  return capitalizeWords(cleaned).slice(0, GRADE_LEVEL_LIMIT);
-};
-
-const normalizeSection = (value: string) => {
-  const cleaned = collapseSpaces(value);
-  const upper = cleaned.toUpperCase();
-  if (SECTION_OPTIONS.includes(upper)) return upper.slice(0, SECTION_LIMIT);
-  return capitalizeWords(cleaned).slice(0, SECTION_LIMIT);
-};
-
 const normalizeRole = (value: string | undefined) => {
   const normalized = capitalizeWords(value ?? "");
   const lower = normalized.toLowerCase();
@@ -161,6 +120,12 @@ const normalizeRole = (value: string | undefined) => {
   if (lower === "accused" || lower === "respondent") return "Respondent";
   if (lower === "complainant" || lower === "complainant / subject") return "Complainant / Subject";
   return normalized;
+};
+
+/** Listed strands are uppercase; other section names keep the school's own spelling. */
+const normalizeSection = (value: string) => {
+  const cleaned = collapseSpaces(value || "");
+  return SECTION_OPTIONS.includes(cleaned.toUpperCase()) ? cleaned.toUpperCase() : cleaned;
 };
 
 const isComplainantSubject = (student: StudentInfo) => normalizeRole(student.role) === "Complainant / Subject";
@@ -173,7 +138,7 @@ const normalizeStudent = (student: StudentInfo): StudentInfo => ({
   middleInitial: normalizeMiddleInitial(student.middleInitial),
   level: normalizeGradeLevel(student.level),
   section: normalizeSection(student.section),
-  adviser: capitalizeWords(student.adviser).slice(0, ADVISER_LIMIT),
+  adviser: capitalizeWords(student.adviser),
   role: normalizeRole(student.role),
 });
 
@@ -267,6 +232,7 @@ export default function CaseDetails() {
     middleInitial: "",
     role: "Respondent",
     level: "",
+    section: "",
     adviser: "",
     sanction: "",
     caseTitle: "",
@@ -308,7 +274,7 @@ export default function CaseDetails() {
         <div style={{ fontSize: 9, fontWeight: 700, color: "#4b5563", marginTop: 2 }}>Individual Case Record</div>
       </div>
       <div style={{ textAlign: "right" }}>
-        <div style={{ fontSize: 9, color: "#6b7280" }}>Case ID: GC-2026-{caseRecord?.id.toString().padStart(4, "0")}</div>
+        <div style={{ fontSize: 9, color: "#6b7280" }}>Case ID: {caseRecord ? caseNumber(caseRecord) : ""}</div>
         <div style={{ fontSize: 8, color: "#9ca3af", textTransform: "uppercase", fontWeight: 700, letterSpacing: "0.1em", marginTop: 2 }}>{label}</div>
       </div>
     </div>
@@ -320,7 +286,7 @@ export default function CaseDetails() {
         <span style={{ fontWeight: 700, color: "#000" }}>Generated by LCGO Information System</span>
         <span>Confidential Student Record</span>
       </div>
-      <div style={{ fontWeight: 700, color: "#000" }}>Page {page} of {total}</div>
+      <div data-page-number style={{ fontWeight: 700, color: "#000" }}>Page {page} of {total}</div>
     </div>
   );
 
@@ -345,54 +311,9 @@ export default function CaseDetails() {
         return;
       }
 
-      // Make the element actually paintable for html2canvas
-      element.style.position = "relative";
-      element.style.left = "0";
-      element.style.top = "0";
-      element.style.opacity = "1";
-      element.style.visibility = "visible";
-      element.style.overflow = "visible";
-      // Force a layout pass so the browser paints it
-      element.getBoundingClientRect();
-
-      const filename = `GC-2026-${caseRecord?.id.toString().padStart(4, "0")}.pdf`;
-      const opt = {
-        margin: 0,
-        filename,
-        image: { type: "jpeg" as const, quality: 0.98 },
-        html2canvas: {
-          scale: 2,
-          useCORS: true,
-          logging: false,
-          backgroundColor: "#FFFFFF",
-          scrollX: 0,
-          scrollY: 0,
-          windowWidth: element.scrollWidth,
-          windowHeight: element.scrollHeight,
-          onclone: (clonedDoc: Document) => {
-            clonedDoc.documentElement.classList.remove("dark");
-            const el = clonedDoc.querySelector(".cd-pdf-root") as HTMLElement | null;
-            if (el) {
-              el.style.position = "relative";
-              el.style.left = "0";
-              el.style.top = "0";
-              el.style.width = "210mm";
-              el.style.opacity = "1";
-              el.style.visibility = "visible";
-              el.style.overflow = "visible";
-              el.style.pointerEvents = "auto";
-            }
-          },
-        },
-        jsPDF: { unit: "mm", format: "a4", orientation: "portrait" as const },
-      };
-
+      const filename = `${caseRecord ? caseNumber(caseRecord) : "Case"}.pdf`;
       try {
-        const pdfBase64 = await html2pdf().from(element).set(opt).outputPdf("datauristring");
-        if (isMounted) {
-          const base64Data = pdfBase64.split(",")[1];
-          await invoke("save_pdf", { base64Data, filename });
-        }
+        await exportPagesToPdf(element, filename);
       } catch (err) {
         showError(err, { title: "Couldn't export the PDF", message: "The case PDF could not be created or saved.", guidance: "Make sure the Downloads folder exists and has free space, then try again." });
       } finally {
@@ -419,19 +340,7 @@ export default function CaseDetails() {
   }, []);
 
   const handleEditStudentChange = (index: number, field: keyof StudentInfo, value: string) => {
-    let processedValue = value;
-    if (field === "firstName" || field === "lastName" || field === "adviser") {
-      processedValue = autoCapitalize(value);
-    } else if (field === "middleInitial") {
-      processedValue = value.replace(/\s+/g, "").toUpperCase();
-    }
-    if (field === "adviser") {
-      processedValue = processedValue.slice(0, ADVISER_LIMIT);
-    } else if (field === "level") {
-      processedValue = processedValue.slice(0, GRADE_LEVEL_LIMIT);
-    } else if (field === "section") {
-      processedValue = processedValue.slice(0, SECTION_LIMIT);
-    }
+    const processedValue = field === "middleInitial" ? normalizeMiddleInitial(value) : value;
 
     setEditForm((previous) => ({
       ...previous,
@@ -447,7 +356,7 @@ export default function CaseDetails() {
       students: previous.students.map((student, studentIndex) => {
         if (studentIndex !== index) return student;
         if (field === "adviser") {
-          return { ...student, adviser: capitalizeWords(student.adviser).slice(0, ADVISER_LIMIT) };
+          return { ...student, adviser: capitalizeWords(student.adviser) };
         }
         if (field === "firstName" || field === "lastName" || field === "role") {
           return { ...student, [field]: capitalizeWords(student[field] || "") };
@@ -459,8 +368,6 @@ export default function CaseDetails() {
       }),
     }));
   };
-
-
 
   const isFormDirty = () => {
     if (!caseRecord) return false;
@@ -675,7 +582,9 @@ export default function CaseDetails() {
     const isFuture = !Number.isNaN(parsedDate.getTime()) && parsedDate > new Date();
     const date = isFuture ? getTodayDateString() : (editForm.date || caseRecord.date || caseRecord.date_filed || getTodayDateString());
     const normalizedStudents = editForm.students.map(normalizeStudent);
-    const normalizedTitle = caseRecord.group_id ? capitalizeWords(editForm.title).slice(0, CASE_TITLE_LIMIT) : "";
+    // Fields the user did not touch are saved back exactly as they were stored.
+    const caseType = editForm.case === caseRecord.case ? caseRecord.case : normalizeCaseType(editForm.case);
+    const normalizedTitle = !caseRecord.group_id ? "" : editForm.title === caseRecord.title ? caseRecord.title : capitalizeWords(editForm.title);
     const diffs: Array<{ label: string; oldVal: string; newVal: string }> = [];
     let oldStatus: string | undefined = undefined;
     let newStatus: string | undefined = undefined;
@@ -685,8 +594,8 @@ export default function CaseDetails() {
       newStatus = editForm.progress;
       diffs.push({ label: "Case Status", oldVal: caseRecord.progress, newVal: editForm.progress });
     }
-    if (normalizeCaseType(editForm.case) !== caseRecord.case) {
-      diffs.push({ label: "Case Type", oldVal: caseRecord.case, newVal: normalizeCaseType(editForm.case) });
+    if (caseType !== caseRecord.case) {
+      diffs.push({ label: "Case Type", oldVal: caseRecord.case, newVal: caseType });
     }
     if (editForm.sanction.trim() !== caseRecord.sanction) {
       diffs.push({ label: "Sanction", oldVal: caseRecord.sanction || "None", newVal: editForm.sanction.trim() || "None" });
@@ -719,9 +628,9 @@ export default function CaseDetails() {
           students: normalizedStudents,
           date,
           dateFiled: editForm.date_filed,
-          case: normalizeCaseType(editForm.case),
-          description: editForm.description.trim().slice(0, TEXT_FIELD_LIMIT),
-          sanction: editForm.sanction.trim().slice(0, TEXT_FIELD_LIMIT),
+          case: caseType,
+          description: editForm.description.trim(),
+          sanction: editForm.sanction.trim(),
           progress: editForm.progress,
           proofs: caseRecord.proofs,
           title: normalizedTitle,
@@ -766,9 +675,9 @@ export default function CaseDetails() {
                 students: updatedSibStudents,
                 date: sibling.date,
                 dateFiled: sibling.date_filed,
-                case: normalizeCaseType(sibling.case),
-                description: (sibling.description || "").slice(0, TEXT_FIELD_LIMIT),
-                sanction: (sibling.sanction || "").slice(0, TEXT_FIELD_LIMIT),
+                case: sibling.case,
+                description: (sibling.description || ""),
+                sanction: (sibling.sanction || ""),
                 progress: sibling.progress,
                 proofs: sibling.proofs,
                 title: normalizedTitle || sibling.title,
@@ -809,6 +718,7 @@ export default function CaseDetails() {
       middleInitial: "",
       role: "Respondent",
       level: "",
+      section: "",
       adviser: "",
       sanction: "",
       caseTitle: caseRecord?.title || "",
@@ -854,13 +764,13 @@ export default function CaseDetails() {
         lastName: capitalizeWords(newStudentForm.lastName),
         middleInitial: normalizeMiddleInitial(newStudentForm.middleInitial),
         level: normalizeGradeLevel(newStudentForm.level),
-        section: normalizeSection(caseRecord.section),
-        adviser: capitalizeWords(newStudentForm.adviser).slice(0, ADVISER_LIMIT),
-        sanction: newStudentForm.sanction.trim().slice(0, TEXT_FIELD_LIMIT),
+        section: normalizeSection(newStudentForm.section),
+        adviser: capitalizeWords(newStudentForm.adviser),
+        sanction: newStudentForm.sanction.trim(),
         role: normalizeRole(newStudentForm.role),
       };
 
-      const resolvedTitle = (newStudentForm.caseTitle.trim() || caseRecord.title || "").slice(0, CASE_TITLE_LIMIT);
+      const resolvedTitle = (newStudentForm.caseTitle.trim() || caseRecord.title || "");
       const currentComplainants = currentStudents.filter(isComplainantSubject);
 
       if (isRespondentStudent) {
@@ -873,9 +783,9 @@ export default function CaseDetails() {
               students: currentStudents,
               date: caseRecord.date,
               dateFiled: caseRecord.date_filed,
-              case: normalizeCaseType(caseRecord.case),
-              description: (caseRecord.description || "").slice(0, TEXT_FIELD_LIMIT),
-              sanction: (caseRecord.sanction || "").slice(0, TEXT_FIELD_LIMIT),
+              case: caseRecord.case,
+              description: (caseRecord.description || ""),
+              sanction: (caseRecord.sanction || ""),
               progress: caseRecord.progress,
               proofs: caseRecord.proofs,
               title: resolvedTitle,
@@ -892,8 +802,8 @@ export default function CaseDetails() {
               date: caseRecord.date,
               dateFiled: addAttemptRef.current.dateFiled,
               case: caseRecord.case.trim(),
-              description: (caseRecord.description || "").trim().slice(0, TEXT_FIELD_LIMIT),
-              sanction: newStudent.sanction ? newStudent.sanction.trim().slice(0, TEXT_FIELD_LIMIT) : "",
+              description: (caseRecord.description || "").trim(),
+              sanction: newStudent.sanction ? newStudent.sanction.trim() : "",
               progress: "Pending",
               proofs: caseRecord.proofs,
               title: resolvedTitle,
@@ -910,8 +820,8 @@ export default function CaseDetails() {
               date: caseRecord.date,
               dateFiled: addAttemptRef.current.dateFiled,
               case: caseRecord.case.trim(),
-              description: (caseRecord.description || "").trim().slice(0, TEXT_FIELD_LIMIT),
-              sanction: newStudent.sanction ? newStudent.sanction.trim().slice(0, TEXT_FIELD_LIMIT) : "",
+              description: (caseRecord.description || "").trim(),
+              sanction: newStudent.sanction ? newStudent.sanction.trim() : "",
               progress: "Pending",
               proofs: caseRecord.proofs,
               title: resolvedTitle || caseRecord.title,
@@ -927,9 +837,9 @@ export default function CaseDetails() {
                 students: currentStudents,
                 date: caseRecord.date,
                 dateFiled: caseRecord.date_filed,
-                case: normalizeCaseType(caseRecord.case),
-                description: (caseRecord.description || "").slice(0, TEXT_FIELD_LIMIT),
-                sanction: (caseRecord.sanction || "").slice(0, TEXT_FIELD_LIMIT),
+                case: caseRecord.case,
+                description: (caseRecord.description || ""),
+                sanction: (caseRecord.sanction || ""),
                 progress: caseRecord.progress,
                 proofs: caseRecord.proofs,
                 title: resolvedTitle,
@@ -958,9 +868,9 @@ export default function CaseDetails() {
                     students: [...sibStudents, newStudent],
                     date: sibling.date,
                     dateFiled: sibling.date_filed,
-                    case: normalizeCaseType(sibling.case),
-                    description: (sibling.description || "").slice(0, TEXT_FIELD_LIMIT),
-                    sanction: (sibling.sanction || "").slice(0, TEXT_FIELD_LIMIT),
+                    case: sibling.case,
+                    description: (sibling.description || ""),
+                    sanction: (sibling.sanction || ""),
                     progress: sibling.progress,
                     proofs: sibling.proofs,
                     title: resolvedTitle || sibling.title,
@@ -980,9 +890,9 @@ export default function CaseDetails() {
               students: updatedStudents,
               date: caseRecord.date,
               dateFiled: caseRecord.date_filed,
-              case: normalizeCaseType(caseRecord.case),
-              description: (caseRecord.description || "").slice(0, TEXT_FIELD_LIMIT),
-              sanction: (caseRecord.sanction || "").slice(0, TEXT_FIELD_LIMIT),
+              case: caseRecord.case,
+              description: (caseRecord.description || ""),
+              sanction: (caseRecord.sanction || ""),
               progress: caseRecord.progress,
               proofs: caseRecord.proofs,
               title: resolvedTitle,
@@ -1086,7 +996,7 @@ export default function CaseDetails() {
       {/* Sub-header / Actions matching the design layout */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 mt-2 print:hidden">
         <span className="font-data-mono text-xs font-semibold bg-surface border border-outline-variant px-3 py-1.5 rounded-lg text-secondary self-start sm:self-auto">
-          ID: GC-2026-{caseRecord.id.toString().padStart(4, "0")}
+          ID: {caseNumber(caseRecord)}
         </span>
         <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           {isEditing ? (
@@ -1251,7 +1161,7 @@ export default function CaseDetails() {
                         type="text"
                         value={student.lastName}
                         aria-label="Last name" placeholder="Last Name"
-                        onChange={(e) => handleEditStudentChange(idx, "lastName", autoCapitalize(e.target.value))}
+                        onChange={(e) => handleEditStudentChange(idx, "lastName", e.target.value)}
                         onBlur={() => handleEditStudentBlur(idx, "lastName")}
                         className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary min-w-0 flex-1"
                       />
@@ -1259,7 +1169,7 @@ export default function CaseDetails() {
                         type="text"
                         value={student.firstName}
                         aria-label="First name" placeholder="First Name"
-                        onChange={(e) => handleEditStudentChange(idx, "firstName", autoCapitalize(e.target.value))}
+                        onChange={(e) => handleEditStudentChange(idx, "firstName", e.target.value)}
                         onBlur={() => handleEditStudentBlur(idx, "firstName")}
                         className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary min-w-0 flex-1"
                       />
@@ -1291,13 +1201,26 @@ export default function CaseDetails() {
                     </p>
                   </div>
                   <div>
+                    <label className="block text-[10px] font-bold text-secondary uppercase tracking-wider mb-1">Section</label>
+                    <input
+                      type="text"
+                      value={student.section || ""}
+                      list="case-details-section-options"
+                      aria-label="Section" placeholder="e.g. Rizal"
+                      maxLength={SECTION_LIMIT}
+                      onChange={(e) => handleEditStudentChange(idx, "section", e.target.value)}
+                      onBlur={() => handleEditStudentBlur(idx, "section")}
+                      className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary w-full"
+                    />
+                  </div>
+                  <div>
                     <label className="block text-[10px] font-bold text-secondary uppercase tracking-wider mb-1">Adviser</label>
                     <input
                       type="text"
                       value={student.adviser}
                       placeholder="e.g. Mr. Santos"
                       maxLength={ADVISER_LIMIT}
-                      onChange={(e) => handleEditStudentChange(idx, "adviser", autoCapitalize(e.target.value))}
+                      onChange={(e) => handleEditStudentChange(idx, "adviser", e.target.value)}
                       onBlur={() => handleEditStudentBlur(idx, "adviser")}
                       className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary w-full"
                     />
@@ -1309,7 +1232,7 @@ export default function CaseDetails() {
               ))
             ) : (
               displayedRespondents.map((student, idx) => (
-                <div key={idx} className={`grid grid-cols-1 ${shouldShowRole ? "md:grid-cols-[2.5fr_1fr_1fr_1.5fr]" : "md:grid-cols-[2.5fr_1fr_1.5fr]"} gap-x-8 gap-y-5 border-b border-outline-variant pb-4 mb-4 last:border-0 last:pb-0 last:mb-0`}>
+                <div key={idx} className={`grid grid-cols-1 ${shouldShowRole ? "md:grid-cols-[2.5fr_1fr_1fr_1fr_1.5fr]" : "md:grid-cols-[2.5fr_1fr_1fr_1.5fr]"} gap-x-8 gap-y-5 border-b border-outline-variant pb-4 mb-4 last:border-0 last:pb-0 last:mb-0`}>
                   <div>
                     <label className="block text-[10px] font-bold text-secondary uppercase tracking-wider mb-1">Full Name</label>
                     <p className="text-sm font-medium text-on-surface">
@@ -1327,6 +1250,10 @@ export default function CaseDetails() {
                     <p className="text-sm font-medium text-on-surface">{student.level || "—"}</p>
                   </div>
                   <div>
+                    <label className="block text-[10px] font-bold text-secondary uppercase tracking-wider mb-1">Section</label>
+                    <p className="text-sm font-medium text-on-surface">{student.section || "—"}</p>
+                  </div>
+                  <div>
                     <label className="block text-[10px] font-bold text-secondary uppercase tracking-wider mb-1">Adviser</label>
                     <p className="text-sm font-medium text-on-surface">{student.adviser || "—"}</p>
                   </div>
@@ -1334,8 +1261,6 @@ export default function CaseDetails() {
               ))
             )}
           </div>
-
-
 
           {displayedComplainantSubjects.length > 0 && (
             <div
@@ -1356,7 +1281,7 @@ export default function CaseDetails() {
                             type="text"
                             value={student.lastName}
                             aria-label="Last name" placeholder="Last Name"
-                            onChange={(e) => handleEditStudentChange(idx, "lastName", autoCapitalize(e.target.value))}
+                            onChange={(e) => handleEditStudentChange(idx, "lastName", e.target.value)}
                             onBlur={() => handleEditStudentBlur(idx, "lastName")}
                             className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary min-w-0 flex-1"
                           />
@@ -1364,7 +1289,7 @@ export default function CaseDetails() {
                             type="text"
                             value={student.firstName}
                             aria-label="First name" placeholder="First Name"
-                            onChange={(e) => handleEditStudentChange(idx, "firstName", autoCapitalize(e.target.value))}
+                            onChange={(e) => handleEditStudentChange(idx, "firstName", e.target.value)}
                             onBlur={() => handleEditStudentBlur(idx, "firstName")}
                             className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary min-w-0 flex-1"
                           />
@@ -1396,13 +1321,26 @@ export default function CaseDetails() {
                         </p>
                       </div>
                       <div>
+                        <label className="block text-[10px] font-bold text-secondary uppercase tracking-wider mb-1">Section</label>
+                        <input
+                          type="text"
+                          value={student.section || ""}
+                          list="case-details-section-options"
+                          aria-label="Section" placeholder="e.g. Rizal"
+                          maxLength={SECTION_LIMIT}
+                          onChange={(e) => handleEditStudentChange(idx, "section", e.target.value)}
+                          onBlur={() => handleEditStudentBlur(idx, "section")}
+                          className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary w-full"
+                        />
+                      </div>
+                      <div>
                         <label className="block text-[10px] font-bold text-secondary uppercase tracking-wider mb-1">Adviser</label>
                         <input
                           type="text"
                           value={student.adviser}
                           placeholder="e.g. Mr. Santos"
                           maxLength={ADVISER_LIMIT}
-                          onChange={(e) => handleEditStudentChange(idx, "adviser", autoCapitalize(e.target.value))}
+                          onChange={(e) => handleEditStudentChange(idx, "adviser", e.target.value)}
                           onBlur={() => handleEditStudentBlur(idx, "adviser")}
                           className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary w-full"
                         />
@@ -1417,7 +1355,7 @@ export default function CaseDetails() {
                     <div
                       key={idx}
                       className={`grid grid-cols-1 ${
-                        shouldShowRole ? "md:grid-cols-[2.5fr_1fr_1fr_1.5fr]" : "md:grid-cols-[2.5fr_1fr_1.5fr]"
+                        shouldShowRole ? "md:grid-cols-[2.5fr_1fr_1fr_1fr_1.5fr]" : "md:grid-cols-[2.5fr_1fr_1fr_1.5fr]"
                       } gap-x-8 gap-y-5 border-b border-outline-variant pb-4 mb-4 last:border-0 last:pb-0 last:mb-0 transition-all duration-500 ${
                         showComplainant ? "translate-y-0 opacity-100" : "-translate-y-3 opacity-0"
                       }`}
@@ -1437,6 +1375,10 @@ export default function CaseDetails() {
                       <div>
                         <label className="block text-[10px] font-bold text-secondary uppercase tracking-wider mb-1">Grade</label>
                         <p className="text-sm font-medium text-on-surface">{student.level || "—"}</p>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-secondary uppercase tracking-wider mb-1">Section</label>
+                        <p className="text-sm font-medium text-on-surface">{student.section || "—"}</p>
                       </div>
                       <div>
                         <label className="block text-[10px] font-bold text-secondary uppercase tracking-wider mb-1">Adviser</label>
@@ -1466,8 +1408,8 @@ export default function CaseDetails() {
                         value={editForm.title}
                         placeholder="Case title"
                         maxLength={CASE_TITLE_LIMIT}
-                        onChange={(e) => setEditForm({ ...editForm, title: autoCapitalize(e.target.value.slice(0, CASE_TITLE_LIMIT)) })}
-                        onBlur={() => setEditForm((p) => ({ ...p, title: capitalizeWords(p.title).slice(0, CASE_TITLE_LIMIT) }))}
+                        onChange={(e) => setEditForm({ ...editForm, title: e.target.value })}
+                        onBlur={() => setEditForm((p) => ({ ...p, title: capitalizeWords(p.title) }))}
                         className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary w-full"
                       />
                       <p className="mt-1 text-right text-[10px] font-medium text-secondary">
@@ -1489,7 +1431,7 @@ export default function CaseDetails() {
                       value={editForm.case}
                       list="case-details-case-type-options"
                       maxLength={CASE_TYPE_LIMIT}
-                      onChange={(e) => setEditForm({ ...editForm, case: autoCapitalize(e.target.value).slice(0, CASE_TYPE_LIMIT) })}
+                      onChange={(e) => setEditForm({ ...editForm, case: e.target.value })}
                       onBlur={() => setEditForm((p) => ({ ...p, case: normalizeCaseType(p.case) }))}
                       className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary w-full"
                     />
@@ -1546,7 +1488,7 @@ export default function CaseDetails() {
                         value={editForm.date.split("T")[1]?.slice(0, 5) || ""}
                         onChange={(e) => {
                           const datePart = editForm.date.split("T")[0] || getTodayDateString();
-                          setEditForm({ ...editForm, date: `${datePart}T${e.target.value}` });
+                          setEditForm({ ...editForm, date: e.target.value ? `${datePart}T${e.target.value}` : datePart });
                         }}
                         className="w-[140px] bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary"
                       />
@@ -1582,12 +1524,12 @@ export default function CaseDetails() {
                   <>
                     <textarea
                       value={editForm.sanction}
-                      maxLength={TEXT_FIELD_LIMIT}
-                      onChange={(e) => setEditForm({ ...editForm, sanction: e.target.value.slice(0, TEXT_FIELD_LIMIT) })}
+                      maxLength={SANCTION_LIMIT}
+                      onChange={(e) => setEditForm({ ...editForm, sanction: e.target.value })}
                       className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary w-full h-28 resize-none"
                     />
                     <p className="mt-1 text-right text-[10px] font-medium text-secondary">
-                      {editForm.sanction.length}/{TEXT_FIELD_LIMIT}
+                      {editForm.sanction.length}/{SANCTION_LIMIT}
                     </p>
                   </>
                 ) : (
@@ -1603,12 +1545,12 @@ export default function CaseDetails() {
                   <>
                     <textarea
                       value={editForm.description}
-                      maxLength={TEXT_FIELD_LIMIT}
-                      onChange={(e) => setEditForm({ ...editForm, description: e.target.value.slice(0, TEXT_FIELD_LIMIT) })}
+                      maxLength={DESCRIPTION_LIMIT}
+                      onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
                       className="bg-white dark:bg-surface border border-outline-variant rounded-lg py-1.5 px-2.5 text-sm font-medium text-on-surface focus:outline-none focus:ring-1 focus:ring-primary w-full h-28 resize-none"
                     />
                     <p className="mt-1 text-right text-[10px] font-medium text-secondary">
-                      {editForm.description.length}/{TEXT_FIELD_LIMIT}
+                      {editForm.description.length}/{DESCRIPTION_LIMIT}
                     </p>
                   </>
                 ) : (
@@ -1645,7 +1587,7 @@ export default function CaseDetails() {
 
         {displayedProofs.length === 0 ? (
           <div className="text-center bg-surface border border-dashed border-outline-variant p-8 rounded-xl text-secondary text-sm">
-            No documentation uploaded for this case yet. Click "Upload Proof" to add images or documents.
+            No documentation uploaded for this case yet. Click "Upload Proof" to add photos (JPG, PNG, GIF or WEBP).
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
@@ -2091,7 +2033,7 @@ export default function CaseDetails() {
                         type="text"
                         placeholder="e.g. Dela Cruz"
                         value={newStudentForm.lastName}
-                        onChange={(e) => setNewStudentForm({ ...newStudentForm, lastName: autoCapitalize(e.target.value) })}
+                        onChange={(e) => setNewStudentForm({ ...newStudentForm, lastName: e.target.value })}
                         onBlur={() => setNewStudentForm((p) => ({ ...p, lastName: capitalizeWords(p.lastName) }))}
                         className="w-full bg-surface-container-low border border-outline-variant rounded-xl py-2.5 px-3.5 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
                       />
@@ -2105,7 +2047,7 @@ export default function CaseDetails() {
                         type="text"
                         placeholder="e.g. Juan"
                         value={newStudentForm.firstName}
-                        onChange={(e) => setNewStudentForm({ ...newStudentForm, firstName: autoCapitalize(e.target.value) })}
+                        onChange={(e) => setNewStudentForm({ ...newStudentForm, firstName: e.target.value })}
                         onBlur={() => setNewStudentForm((p) => ({ ...p, firstName: capitalizeWords(p.firstName) }))}
                         className="w-full bg-surface-container-low border border-outline-variant rounded-xl py-2.5 px-3.5 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
                       />
@@ -2126,8 +2068,8 @@ export default function CaseDetails() {
                     </div>
                   </div>
 
-                  {/* Row 2: Role, Grade Level, Adviser */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  {/* Row 2: Role, Grade Level, Section, Adviser */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className="flex items-center gap-1.5 text-xs font-bold text-secondary uppercase tracking-wider mb-2">
                         Role
@@ -2148,8 +2090,21 @@ export default function CaseDetails() {
                         list="case-details-grade-level-options"
                         value={newStudentForm.level}
                         maxLength={GRADE_LEVEL_LIMIT}
-                        onChange={(e) => setNewStudentForm({ ...newStudentForm, level: e.target.value.slice(0, GRADE_LEVEL_LIMIT) })}
+                        onChange={(e) => setNewStudentForm({ ...newStudentForm, level: e.target.value })}
                         onBlur={() => setNewStudentForm((p) => ({ ...p, level: normalizeGradeLevel(p.level) }))}
+                        className="w-full bg-surface-container-low border border-outline-variant rounded-xl py-2.5 px-3.5 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="flex items-center gap-1.5 text-xs font-bold text-secondary uppercase tracking-wider mb-2">
+                        Section
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. Rizal"
+                        value={newStudentForm.section}
+                        maxLength={SECTION_LIMIT}
+                        onChange={(e) => setNewStudentForm({ ...newStudentForm, section: e.target.value })}
                         className="w-full bg-surface-container-low border border-outline-variant rounded-xl py-2.5 px-3.5 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
                       />
                     </div>
@@ -2162,8 +2117,8 @@ export default function CaseDetails() {
                         placeholder="e.g. Mr. Santos"
                         value={newStudentForm.adviser}
                         maxLength={ADVISER_LIMIT}
-                        onChange={(e) => setNewStudentForm({ ...newStudentForm, adviser: autoCapitalize(e.target.value.slice(0, ADVISER_LIMIT)) })}
-                        onBlur={() => setNewStudentForm((p) => ({ ...p, adviser: capitalizeWords(p.adviser).slice(0, ADVISER_LIMIT) }))}
+                        onChange={(e) => setNewStudentForm({ ...newStudentForm, adviser: e.target.value })}
+                        onBlur={() => setNewStudentForm((p) => ({ ...p, adviser: capitalizeWords(p.adviser) }))}
                         className="w-full bg-surface-container-low border border-outline-variant rounded-xl py-2.5 px-3.5 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
                       />
                     </div>
@@ -2178,12 +2133,12 @@ export default function CaseDetails() {
                       rows={3}
                       placeholder="Describe the sanction or action taken…"
                       value={newStudentForm.sanction}
-                      maxLength={TEXT_FIELD_LIMIT}
-                      onChange={(e) => setNewStudentForm({ ...newStudentForm, sanction: e.target.value.slice(0, TEXT_FIELD_LIMIT) })}
+                      maxLength={SANCTION_LIMIT}
+                      onChange={(e) => setNewStudentForm({ ...newStudentForm, sanction: e.target.value })}
                       className="w-full bg-surface-container-low border border-outline-variant rounded-xl py-2.5 px-3.5 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none resize-none leading-relaxed"
                     />
                     <p className="mt-1.5 text-right text-[10px] font-medium text-secondary">
-                      {newStudentForm.sanction.length}/{TEXT_FIELD_LIMIT}
+                      {newStudentForm.sanction.length}/{SANCTION_LIMIT}
                     </p>
                   </div>
                 </div>
@@ -2200,8 +2155,8 @@ export default function CaseDetails() {
                       placeholder="e.g. Science Lab Incident"
                       value={newStudentForm.caseTitle}
                       maxLength={CASE_TITLE_LIMIT}
-                      onChange={(e) => setNewStudentForm({ ...newStudentForm, caseTitle: autoCapitalize(e.target.value.slice(0, CASE_TITLE_LIMIT)) })}
-                      onBlur={() => setNewStudentForm((p) => ({ ...p, caseTitle: capitalizeWords(p.caseTitle).slice(0, CASE_TITLE_LIMIT) }))}
+                      onChange={(e) => setNewStudentForm({ ...newStudentForm, caseTitle: e.target.value })}
+                      onBlur={() => setNewStudentForm((p) => ({ ...p, caseTitle: capitalizeWords(p.caseTitle) }))}
                       className="w-full bg-surface-container-low border border-outline-variant rounded-xl py-2.5 px-3.5 text-sm text-on-surface placeholder:text-muted focus:ring-2 focus:ring-primary focus:outline-none"
                     />
                     <div className="flex justify-between items-center mt-0.5">

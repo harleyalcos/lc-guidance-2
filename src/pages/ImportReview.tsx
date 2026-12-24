@@ -5,40 +5,21 @@ import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ImportRow, ParseFileResult } from "../types";
+import { ADVISER_LIMIT, GRADE_LEVEL_OPTIONS, SANCTION_LIMIT, capitalizeWords, normalizeCaseType, normalizeGradeLevel } from "../utils/caseText";
 import { batchCategorizeRowsWithAi, PRESET_CASE_TYPES } from "../utils/caseCategorization";
 
-const collapseSpaces = (value: string) => value.replace(/\s+/g, " ").trim();
-
-const capitalizeWords = (value: string) =>
-  collapseSpaces(value)
-    .split(" ")
-    .map((word) => word ? word.charAt(0).toUpperCase() + word.slice(1).toLowerCase() : "")
-    .join(" ");
-
-const formatDateToMMDDYY = (dateStr: string) => {
+const formatImportDate = (dateStr: string) => {
   if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
     const [y, m, d] = dateStr.split('-');
-    return `${m}/${d}/${y.slice(2)}`;
+    return `${m}/${d}/${y}`;
   }
   return dateStr;
 };
 
-const autoCapitalize = (val: string) => {
-  return val.replace(/(^|\s)\p{L}/gu, (match) => match.toUpperCase());
-};
-
-const GRADE_LEVEL_OPTIONS = ["Grade 7", "Grade 8", "Grade 9", "Grade 10", "Grade 11", "Grade 12"];
 const PROGRESS_OPTIONS = ["Pending", "Resolved", "Closed", "Reprimand"];
 
-const normalizeGradeLevel = (value: string) => {
-  const cleaned = collapseSpaces(value);
-  const match = cleaned.match(/^(?:grade\s*)?(\d{1,2})$/i);
-  if (match) {
-    const grade = Number(match[1]);
-    if (grade >= 7 && grade <= 12) return `Grade ${grade}`;
-  }
-  return capitalizeWords(cleaned).slice(0, 8);
-};
+/** The row number shown in Excel, so the user can find the row in their own file. */
+const rowNumber = (row: ImportRow | undefined, index: number) => row?.source_row ?? index + 2;
 
 export default function ImportReview() {
   const location = useLocation();
@@ -58,6 +39,9 @@ export default function ImportReview() {
   const fallbackFilename = useMemo(() => {
     return localStorage.getItem("lc_pending_import_filename") || "";
   }, []);
+
+  // Decided once: `state` is cleared right after mounting, and that must not end the review.
+  const [hasSession] = useState(() => Boolean(state || fallbackRows));
 
   const [rows, setRows] = useState<ImportRow[]>(() => {
     if (state) return state.parseResult.rows;
@@ -441,7 +425,8 @@ export default function ImportReview() {
       const { updatedRows, modifiedCount, aiFallbackCount } = await batchCategorizeRowsWithAi(
         rows,
         apiKey,
-        (progressPercent) => setAiProgress(progressPercent)
+        (progressPercent) => setAiProgress(progressPercent),
+        await invoke<boolean>("get_ai_private_details"),
       );
 
       if (modifiedCount > 0) {
@@ -529,7 +514,7 @@ export default function ImportReview() {
     return readyRows;
   }, [activeTab, issuesRows, duplicatesRows, readyRows]);
 
-  if (!state && !fallbackRows) {
+  if (!hasSession) {
     return <Navigate to="/catalog" replace />;
   }
 
@@ -728,7 +713,7 @@ export default function ImportReview() {
                       <tr className={`hover:bg-surface-container-low transition-colors ${row.has_errors ? "bg-[#FCE8E6]/10 dark:bg-[#ba1a1a]/5" : row.is_duplicate ? "bg-[#FEF7E0]/10 dark:bg-[#b06000]/5" : ""}`}>
                         {/* Row number */}
                         <td className="py-2.5 px-4 font-semibold text-center text-on-surface-variant bg-surface-container-low/30 text-sm">
-                          {row.source_row ?? index + 2}
+                          {rowNumber(row, index)}
                         </td>
 
                         {/* Student Name */}
@@ -828,7 +813,7 @@ export default function ImportReview() {
                               <div className="flex justify-between items-center border-b border-outline-variant pb-2 shrink-0">
                                 <h3 className="text-xs font-bold text-on-surface flex items-center gap-1.5">
                                   <span className="material-symbols-outlined text-[#B06000] dark:text-[#ffb74d] text-[18px]">difference</span>
-                                  Database Match Comparison
+                                  Compare the two records
                                 </h3>
                                 <button
                                   onClick={() => setExpandedDuplicateIndex(null)}
@@ -840,14 +825,14 @@ export default function ImportReview() {
                               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                                 {/* Left Column: Excel data */}
                                 <div className="flex flex-col gap-2 p-3 bg-[#FEF7E0]/15 dark:bg-[#e65100]/10 rounded-lg border border-[#FEEFC3]/40 dark:border-[#ffb74d]/20">
-                                  <h4 className="font-bold text-[#B06000] dark:text-[#ffb74d] uppercase tracking-wider text-[10px] mb-0.5">Importing Data (Excel Row {row.source_row ?? index + 2})</h4>
+                                  <h4 className="font-bold text-[#B06000] dark:text-[#ffb74d] uppercase tracking-wider text-[10px] mb-0.5">Importing Data (Excel Row {rowNumber(row, index)})</h4>
                                   <div className="grid grid-cols-3 gap-y-1">
                                     <div className="text-on-surface-variant font-medium">Student:</div>
                                     <div className="col-span-2 font-semibold">{row.first_name} {row.last_name}</div>
                                     <div className="text-on-surface-variant font-medium">Grade/Section:</div>
                                     <div className="col-span-2 font-semibold">{row.level} - {row.section}</div>
                                     <div className="text-on-surface-variant font-medium">Date:</div>
-                                    <div className="col-span-2 font-semibold font-data-mono">{formatDateToMMDDYY(row.date)}</div>
+                                    <div className="col-span-2 font-semibold font-data-mono">{formatImportDate(row.date)}</div>
                                     <div className="text-on-surface-variant font-medium">Adviser:</div>
                                     <div className="col-span-2 font-semibold">{row.adviser}</div>
                                     <div className="text-on-surface-variant font-medium">Case Type:</div>
@@ -879,7 +864,7 @@ export default function ImportReview() {
                                             {firstStudent.level || ""} {firstStudent.section ? `- ${firstStudent.section}` : ""}
                                           </div>
                                           <div className="text-on-surface-variant font-medium">Date:</div>
-                                          <div className="col-span-2 font-semibold font-data-mono">{formatDateToMMDDYY(row.existing_case.date)}</div>
+                                          <div className="col-span-2 font-semibold font-data-mono">{formatImportDate(row.existing_case.date)}</div>
                                           <div className="text-on-surface-variant font-medium">Adviser:</div>
                                           <div className="col-span-2 font-semibold">{firstStudent.adviser || "None"}</div>
                                           <div className="text-on-surface-variant font-medium">Case Type:</div>
@@ -933,11 +918,13 @@ export default function ImportReview() {
               <div>
                 <h2 className="text-lg font-bold text-on-surface flex items-center gap-1.5">
                   <span className="material-symbols-outlined text-primary">edit_note</span>
-                  Edit Row {editingRowIndex + 2}
+                  Edit Row {rowNumber(rows[editingRowIndex], editingRowIndex)}
                 </h2>
                 <p className="text-xs text-on-surface-variant">Update the row data to resolve any validation issues.</p>
               </div>
-              <button 
+              <button
+                type="button"
+                aria-label="Close without saving"
                 onClick={handleEditCancel}
                 className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-surface-variant text-on-surface-variant transition-colors"
               >
@@ -998,8 +985,8 @@ export default function ImportReview() {
                     type="text"
                     list="import-review-case-type-options"
                     value={editData.case}
-                    onChange={e => handleEditChange("case", autoCapitalize(e.target.value))}
-                    onBlur={() => handleEditChange("case", capitalizeWords(editData.case))}
+                    onChange={e => handleEditChange("case", e.target.value)}
+                    onBlur={() => handleEditChange("case", normalizeCaseType(editData.case))}
                     className="w-full border border-outline-variant rounded-lg p-2.5 text-sm bg-surface text-on-surface focus:border-primary focus:outline-none placeholder:text-muted"
                   />
                   <datalist id="import-review-case-type-options">
@@ -1011,12 +998,12 @@ export default function ImportReview() {
                   <input
                     type="text"
                     value={editData.sanction}
-                    maxLength={250}
-                    onChange={e => handleEditChange("sanction", e.target.value.slice(0, 250))}
+                    maxLength={SANCTION_LIMIT}
+                    onChange={e => handleEditChange("sanction", e.target.value)}
                     className="w-full border border-outline-variant rounded-lg p-2.5 text-sm bg-surface text-on-surface focus:border-primary focus:outline-none placeholder:text-muted"
                   />
                   <p className="mt-0.5 text-right text-[9px] font-medium text-secondary">
-                    {(editData.sanction || "").length}/250
+                    {(editData.sanction || "").length}/{SANCTION_LIMIT}
                   </p>
                 </div>
                 <div ref={progressDropdownRef} className="relative">
@@ -1090,17 +1077,26 @@ export default function ImportReview() {
                   </datalist>
                 </div>
                 <div>
+                  <label className="block font-bold text-on-surface-variant mb-1.5 uppercase tracking-wider text-[10px]">section</label>
+                  <input
+                    type="text"
+                    value={editData.section}
+                    onChange={e => handleEditChange("section", e.target.value)}
+                    className="w-full border border-outline-variant rounded-lg p-2.5 text-sm bg-surface text-on-surface focus:border-primary focus:outline-none placeholder:text-muted"
+                  />
+                </div>
+                <div>
                   <label className="block font-bold text-on-surface-variant mb-1.5 uppercase tracking-wider text-[10px]">adviser</label>
                   <input
                     type="text"
                     value={editData.adviser}
-                    maxLength={50}
-                    onChange={e => handleEditChange("adviser", autoCapitalize(e.target.value).slice(0, 50))}
+                    maxLength={ADVISER_LIMIT}
+                    onChange={e => handleEditChange("adviser", e.target.value)}
                     onBlur={() => handleEditChange("adviser", capitalizeWords(editData.adviser))}
                     className="w-full border border-outline-variant rounded-lg p-2.5 text-sm bg-surface text-on-surface focus:border-primary focus:outline-none placeholder:text-muted"
                   />
                   <p className="mt-0.5 text-right text-[9px] font-medium text-secondary">
-                    {(editData.adviser || "").length}/50
+                    {(editData.adviser || "").length}/{ADVISER_LIMIT}
                   </p>
                 </div>
               </div>
@@ -1200,7 +1196,7 @@ export default function ImportReview() {
               <span className="material-symbols-outlined text-[26px]">delete</span>
             </div>
             <h3 className="text-base font-bold text-on-surface mb-2">
-              Disregard Row {disregardConfirmIndex + 2}?
+              Disregard Row {rowNumber(rows[disregardConfirmIndex], disregardConfirmIndex)}?
             </h3>
             <p className="text-on-surface-variant text-xs mb-6 leading-relaxed">
               Are you sure you want to disregard and remove this row from the import list? This action cannot be undone.

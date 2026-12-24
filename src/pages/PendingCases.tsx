@@ -1,3 +1,4 @@
+import { gradeLabel } from "../utils/caseText";
 import { showError } from "../components/AppDialogs";
 import LoadErrorPanel from "../components/LoadErrorPanel";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
@@ -268,11 +269,14 @@ export default function PendingCases() {
   }, [loadPendingCases]);
 
   useEffect(() => {
-    if (!selectedCase) {
-      setSelectedProofs([]);
-      return;
-    }
-    setSelectedProofs(parseProofs(selectedCase.proofs));
+    setSelectedProofs([]);
+    if (!selectedCase || parseProofs(selectedCase.proofs).length === 0) return;
+    // The queue does not include photos, so they are loaded for the open case only.
+    let active = true;
+    invoke<Case>("get_case", { id: selectedCase.id })
+      .then((full) => { if (active) setSelectedProofs(parseProofs(full.proofs).filter((proof) => proof.data)); })
+      .catch((err) => { if (active) showError(err, { title: "Couldn't load the attachments", message: "The photos attached to this case could not be read." }); });
+    return () => { active = false; };
   }, [selectedCase?.id, selectedCase?.proofs]);
 
   const handleUpdateProgress = async (caseId: number, newProgress: string) => {
@@ -584,7 +588,7 @@ export default function PendingCases() {
                         if (students.length === 0) return "";
                         const firstStudent = students[0];
                         return [
-                          firstStudent.level && `Grade ${firstStudent.level.replace("Grade ", "")}`,
+                          firstStudent.level && gradeLabel(firstStudent.level),
                           firstStudent.adviser && `Adviser: ${firstStudent.adviser}`
                         ].filter(Boolean).join(" · ");
                       })()}

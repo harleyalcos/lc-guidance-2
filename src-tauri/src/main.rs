@@ -11,12 +11,11 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            // A damaged database must not stop the window from opening: the sign-in screen
+            // is replaced by one that can restore a backup.
             let db_path = db::get_db_path(app.handle())?;
-            let connection = db::open_db(&db_path)?;
-            db::schema::initialize_schema(&connection)?;
-
-            let mut state = db::DbState::new(connection);
-            state.backup_dir = Some(app.path().app_data_dir()?.join("backups"));
+            let backup_dir = app.path().app_data_dir()?.join("backups");
+            let state = db::startup::open_state(db_path, backup_dir)?;
             {
                 let connection = state
                     .connection
@@ -42,7 +41,14 @@ fn main() {
             commands::update_case,
             commands::delete_case,
             commands::get_case,
-            commands::copy_generated_proof,
+            commands::get_group_cases,
+            commands::get_startup_status,
+            commands::recover_database,
+            commands::create_recovery_code,
+            commands::get_recovery_code_date,
+            commands::verify_recovery_code,
+            commands::get_ai_private_details,
+            commands::set_ai_private_details,
             commands::check_setup_complete,
             commands::complete_setup,
             commands::test_smtp,

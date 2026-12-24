@@ -826,6 +826,7 @@ mod tests {
         p.r#case = "Dropout prevention".into();
         p.description = "Peer altercation during class".into();
         commands::add_case(app.state(), p).unwrap();
+        commands::ai::set_ai_private_details(app.state(), true).unwrap();
 
         // Must allow selecting update_history and querying 'Dropout prevention' or 'altercation'
         let rows = commands::ai::query_database_for_ai(
@@ -1040,24 +1041,7 @@ mod tests {
         let updated = commands::get_case(app.state(), case_id).unwrap();
         assert_eq!(updated.progress, "Resolved");
 
-        // 4. Copy generated proof & verify path traversal protection
-        let src_proof = dir.join("letter.pdf");
-        std::fs::write(&src_proof, b"%PDF-1.4 test proof").unwrap();
-        let copied_path = commands::copy_generated_proof(
-            app.state(),
-            src_proof.to_string_lossy().into(),
-            "reprimand_proof.pdf".into(),
-        )
-        .unwrap();
-        assert!(std::path::Path::new(&copied_path).exists());
-        assert!(commands::copy_generated_proof(
-            app.state(),
-            src_proof.to_string_lossy().into(),
-            "../evil.pdf".into()
-        )
-        .is_err());
-
-        // 5. Manual backup, delete_backup validation, export, delete case, and restore
+        // 4. Manual backup, delete_backup validation, export, delete case, and restore
         commands::create_backup(app.handle().clone(), app.state(), Some(true)).unwrap();
         let backups = commands::get_backups(app.state(), app.handle().clone()).unwrap();
         let manual_backup_name = backups

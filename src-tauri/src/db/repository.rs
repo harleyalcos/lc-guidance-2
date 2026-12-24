@@ -95,6 +95,38 @@ FROM cases
             .map_err(|e| e.to_string())
     }
 
+    /// One case with its photos.
+    pub fn find_with_photos(
+        connection: &rusqlite::Connection,
+        id: i64,
+    ) -> Result<Option<CaseRecord>, String> {
+        let mut case = Self::find_by_id(connection, id)?;
+        if let Some(case) = &mut case {
+            if let Some(photos) = super::photos::load(connection, id)? {
+                case.proofs = photos;
+            }
+        }
+        Ok(case)
+    }
+
+    /// A group's cases with their photos. Students filed together carry the same photos,
+    /// so each distinct set is included once.
+    pub fn get_group(
+        connection: &rusqlite::Connection,
+        group_id: &str,
+    ) -> Result<Vec<CaseRecord>, String> {
+        let mut cases = Self::get_cases(connection, None, Some(group_id.to_string()))?;
+        let mut seen = std::collections::HashSet::new();
+        for case in &mut cases {
+            if let Some(photos) = super::photos::load(connection, case.id)? {
+                if seen.insert(photos.clone()) {
+                    case.proofs = photos;
+                }
+            }
+        }
+        Ok(cases)
+    }
+
     // Each column is a distinct duplicate-detection key; a struct would only rename them.
     #[allow(clippy::too_many_arguments)]
     pub fn find_exact_duplicate(
@@ -187,7 +219,7 @@ INSERT INTO cases (
                     payload.description,
                     payload.sanction,
                     payload.progress,
-                    payload.proofs,
+                    "[]",
                     payload.title,
                     payload.reporting_student.clone().unwrap_or_default(),
                     payload.group_id,
@@ -203,7 +235,9 @@ INSERT INTO cases (
             )
             .map_err(|e| e.to_string())?;
 
-        Ok(connection.last_insert_rowid())
+        let id = connection.last_insert_rowid();
+        super::photos::save(connection, id, &payload.proofs)?;
+        Ok(id)
     }
 
     pub fn update(
@@ -252,15 +286,15 @@ INSERT INTO cases (
                 r#"
 UPDATE cases SET
   students = ?1, date = ?2, date_filed = ?3, "case" = ?4, description = ?5,
-  sanction = ?6, progress = ?7, proofs = ?8, title = ?9,
-  reporting_student = COALESCE(?10, reporting_student), group_id = ?11,
-  first_name = ?12, last_name = ?13, middle_initial = ?14, level = ?15, section = ?16, adviser = ?17,
-  school_year = ?21,
+  sanction = ?6, progress = ?7, title = ?8,
+  reporting_student = COALESCE(?9, reporting_student), group_id = ?10,
+  first_name = ?11, last_name = ?12, middle_initial = ?13, level = ?14, section = ?15, adviser = ?16,
+  school_year = ?20,
   update_history = CASE
-      WHEN ?18 IS NOT NULL THEN json_insert(update_history, '$[#]', json_object('timestamp', ?19, 'action', ?18))
+      WHEN ?17 IS NOT NULL THEN json_insert(update_history, '$[#]', json_object('timestamp', ?18, 'action', ?17))
       ELSE update_history
   END
-WHERE id = ?20
+WHERE id = ?19
 "#,
                 params![
                     students_json,
@@ -270,7 +304,6 @@ WHERE id = ?20
                     payload.description,
                     payload.sanction,
                     payload.progress,
-                    payload.proofs,
                     payload.title,
                     payload.reporting_student,
                     payload.group_id,
@@ -292,10 +325,13 @@ WHERE id = ?20
             return Err(format!("Case with id {} was not found", id));
         }
 
-        Ok(())
+        super::photos::save(connection, id, &payload.proofs)
     }
 
     pub fn delete_case(connection: &rusqlite::Connection, id: i64) -> Result<(), String> {
+        connection
+            .execute("DELETE FROM case_photos WHERE case_id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
         let rows_affected = connection
             .execute("DELETE FROM cases WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
@@ -303,7 +339,7 @@ WHERE id = ?20
         if rows_affected > 0 {
             Ok(())
         } else {
-            Err(format!("Case with id {} not found.", id))
+            Err(format!("Case with id {id} was not found"))
         }
     }
 

@@ -262,7 +262,7 @@ export default function ImportExcelModal({ isOpen, onClose }: ImportExcelModalPr
               )}
 
               <p className="text-sm text-on-surface-variant">
-                Import cases from Excel (.xlsx or .xls) using the required columns shown below. Below is how the sheet should look like for seamless importing:
+                Import cases from an Excel (.xlsx, .xls) or CSV (.csv) file. The file needs these columns:
               </p>
 
               {/* Table Preview */}

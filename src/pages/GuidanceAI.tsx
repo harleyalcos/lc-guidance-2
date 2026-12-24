@@ -5,7 +5,8 @@ import remarkGfm from "remark-gfm";
 import AiReportPdfGenerator, { AiReportMetadata } from "../components/AiReportPdfGenerator";
 import AiHistoryDrawer, { AiSession, AiSavedMessage } from "../components/AiHistoryDrawer";
 import { showError, showFriendlyError } from "../components/AppDialogs";
-import { describeGeminiFailure, geminiEndpoint, GeminiError, geminiHttpError } from "../utils/gemini";
+import { describeGeminiFailure, geminiEndpoint, GeminiError, geminiHttpError, recentHistory } from "../utils/gemini";
+import { APP_GUIDE } from "../utils/aiGuide";
 
 interface Message {
   role: "user" | "model";
@@ -19,7 +20,7 @@ interface Message {
 /** Maximum chained database lookups per answer, so a confused model cannot loop forever. */
 const MAX_TOOL_ROUNDS = 5;
 
-const getDynamicSystemPrompt = (): string => {
+const getDynamicSystemPrompt = (allowPrivateDetails: boolean): string => {
   const now = new Date();
   const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
   const monthNames = [
@@ -36,7 +37,7 @@ const getDynamicSystemPrompt = (): string => {
   const isoDate = `${year}-${mm}-${dd}`;
   const currentMonthYear = `${monthName} ${year}`;
   const currentMonthIso = `${year}-${mm}`;
-  const academicYear = now.getMonth() >= 7 ? `AY ${year}–${year + 1}` : `AY ${year - 1}–${year}`;
+  const academicYear = now.getMonth() >= 6 ? `AY ${year}–${year + 1}` : `AY ${year - 1}–${year}`;
 
   return `You are the Laguna College Guidance AI Assistant and Interactive User Manual.
 Your dual purpose is:
@@ -59,135 +60,30 @@ CALENDAR & REAL-TIME TEMPORAL CONTEXT (MANDATORY):
 SCHEMA FOR 'cases' TABLE (FOR DATABASE QUERIES):
 ======================================================================
 - id (INTEGER): Unique case ID.
-- title (TEXT): Title of the case or incident.
-- case (TEXT): The type/category of the incident or offense (e.g. 'Bullying', 'Vaping', 'Tardiness', 'Academic Dishonesty', 'Peer relationship issues').
-- description (TEXT): Detailed description or narrative of the incident.
-- progress (TEXT): THE CASE STATUS! Values include: 'Pending', 'Resolved', 'Closed' (or legacy 'Reprimand').
+${allowPrivateDetails ? "- title (TEXT): Title of the case or incident.\n" : ""}- case (TEXT): The type/category of the incident or offense (e.g. 'Bullying', 'Vaping', 'Tardiness', 'Academic Dishonesty', 'Peer relationship issues').
+${allowPrivateDetails ? "- description (TEXT): Detailed description or narrative of the incident.\n" : ""}- progress (TEXT): THE CASE STATUS! Values include: 'Pending', 'Resolved', 'Closed' (or legacy 'Reprimand').
   *CRITICAL STATUS RULE*: 'progress' stores the lifecycle status (Pending, Resolved, Closed). When users ask for status counts (e.g. pending, resolved, closed), query the 'progress' column. When users ask for reprimand, sanctioned cases, or disciplinary action counts, query both 'sanction' (e.g., LOWER(sanction) LIKE '%reprimand%') and 'progress' (e.g., LOWER(progress) LIKE '%reprimand%').
 - sanction (TEXT): The action taken, disciplinary penalty, or consequence assigned (e.g. 'Verbal Warning', 'Written Reprimand', 'Reprimand', 'Suspension', 'Community Service', 'Parent Conference').
 - date (TEXT, format YYYY-MM-DD): Date when the incident occurred.
 - date_filed (TEXT, format YYYY-MM-DD): Date when the case was filed.
-- first_name, last_name, middle_initial (TEXT): Respondent student's primary name details.
-- level (TEXT): Grade level (e.g. 'Grade 7', 'Grade 11', 'College').
+- level (TEXT): Grade level (e.g. 'Grade 7', 'Grade 11', '1st Year College').
 - section (TEXT): Section name.
+- school_year (TEXT): School year of the incident (e.g. '2026-2027').
+- group_id (TEXT): Links the records of students involved in the same incident.
+- student_roles (TEXT): Role of the student ('Respondent', 'Complainant / Subject').
+${allowPrivateDetails ? `- first_name, last_name, middle_initial (TEXT): Name of the student.
 - adviser (TEXT): Adviser's name.
 - reporting_student (TEXT): Student who reported the incident.
-- students (TEXT, JSON array): JSON array of all involved students with attributes: firstName, lastName, middleInitial, level, section, adviser, role ('Respondent', 'Complainant / Subject').
-- student_roles (TEXT, JSON array): JSON array of student roles.
-- proofs (TEXT, JSON array): Attached proof files metadata.
-- group_id (TEXT): Unique ID linking group incidents involving multiple students.
-- update_history (TEXT, JSON array): History log of status and case updates.
-
+- students (TEXT, JSON array): All involved students with firstName, lastName, middleInitial, level, section, adviser, role.
+- update_history (TEXT, JSON array): Log of status and case updates.
+` : `*PRIVACY RULE*: Student names, advisers, case titles, descriptions and update history are not shared with you, and a query that uses them fails (so never use SELECT *). When the user asks about a named student or about case notes, explain that this is turned off for privacy, that they can search the name in the Case Catalog, or allow it in Settings > General Settings > AI Settings. Refer to records by case ID.
+`}
 ======================================================================
 APP USER MANUAL & WORKFLOW KNOWLEDGE BASE:
 ======================================================================
-When the user asks "How do I...", "Where is...", "Help me with...", "I forgot how to...", "Guide me on...", "What is the difference between...", or asks about any app feature or troubleshooting steps, use this official knowledge base. Provide concise, numbered, step-by-step guidance referencing exact UI buttons and page sections. DO NOT call \`query_database_for_ai\` for how-to/manual questions.
+When the user asks "How do I...", "Where is...", "Help me with...", "I forgot how to...", "Guide me on...", "What is the difference between...", or asks about any app feature or troubleshooting steps, use ONLY this knowledge base. If something is not described here, say the app does not have it or that you are not sure; never invent buttons or pages. Provide concise, numbered, step-by-step guidance referencing exact UI buttons and page sections. DO NOT call \`query_database_for_ai\` for how-to/manual questions.
 
-1. APPLICATION NAVIGATION & FEATURE DIRECTORY:
-- **Sign In & Security Access (\`/login\`)**:
-  * PIN Authentication: Access requires a 6-digit or 4-digit security PIN.
-  * First-Time Setup: Prompts the user to set their master PIN and configure a recovery email address.
-  * 'Forgot PIN?': If the user forgets their PIN, click 'Forgot PIN?' on the sign-in screen, enter the registered recovery email to receive a 6-digit OTP code, verify the code, and set a new PIN.
-  * Sign Out: Click the 'Sign Out' icon/button at the bottom of the left sidebar to lock the session.
-- **Dashboard (\`/\`)**:
-  * Real-time metrics cards: Total Cases, Pending Cases, Reprimand Cases, Resolved Cases.
-  * Academic Year (AY) Selector: Select an academic year (e.g. AY 2025–2026, AY 2026–2027) in the top header to filter dashboard metrics, charts, and tables.
-  * Visual Charts: Grade Level Breakdown bar chart, Monthly Incident Trend chart, and Recent Cases table.
-  * Quick Actions: '+ New Case', 'Export', 'Import', 'Guidance AI'.
-- **Case Catalog (\`/catalog\`)**:
-  * Master searchable database of all student disciplinary and guidance records.
-  * Search Bar: Real-time search across student names, case titles, case numbers, sections, advisers, and offense types.
-  * Filter Chips: Filter by Status ('All', 'Pending', 'Reprimand', 'Resolved', 'Closed'), Grade Levels (Grade 7 to 12, College), and Academic Year.
-  * '+ New Case' Button: Launches modal to file an Individual Case or Group Incident.
-  * 'Export' Button: Export table records as CSV or Excel (.xlsx) file, or open a printable catalog table.
-  * Table Actions: Click any row or 'View Details' to open the case workspace.
-- **Pending Cases (\`/pending\`)**:
-  * Dedicated queue for cases requiring immediate counselor action or monitoring (specifically 'Pending' and 'Reprimand' cases).
-  * Fast-track status updating and ongoing case tracking without wading through resolved records.
-- **Case Details (\`/case/:id\`) & Group Case Details (\`/group-case/:groupId\`)**:
-  * Comprehensive case workspace for individual or multi-student incidents.
-  * Student Profiles: Lists all involved students with their assigned roles (Respondent, Complainant/Subject, Witness), Grade Level, Section, and Adviser.
-  * Case Status Dropdown: Update lifecycle status ('Pending', 'Reprimand', 'Resolved', 'Closed').
-  * Case Sanction Field: Record disciplinary action or guidance intervention (e.g., 'Verbal Warning', 'Written Reprimand', 'Parent Conference', 'Suspension', 'Community Service', 'Referral').
-  * Case Update History / Progress Notes: Add timestamped counselor notes, follow-up logs, and meeting records.
-  * Proof Documents & Attachments: Upload, view, and download evidence files (PDFs, PNG, JPG images). Delete obsolete proofs.
-  * 'Print / Export PDF' Button: Generates and prints an official Laguna College Case Incident Sheet formatted with institutional header, student details, case narrative, counselor notes, and signature line.
-  * Delete / Archive Case: Permanent deletion with safety confirmation modal.
-- **Summary Reports (\`/reports\`)**:
-  * Institutional analytics and formal report generation suite.
-  * Report Scope Filters: Filter by Period (Monthly, Quarterly, Semester, Annual), Academic Year, Grade Level, and Case Category.
-  * Visual Charts: Offense distribution, status breakdown, and monthly incident trends.
-  * Official Printable PDF Generator: Export formal summary reports with official Laguna College letterhead, statistical data tables, counselor observations, and authorized signature fields.
-- **Import Review (\`/import-review\`)**:
-  * Spreadsheet batch importer for onboarding case records from \`.xlsx\` or \`.csv\` files.
-  * Data Mapping: Automatically maps spreadsheet headers to system columns (Student Name, Grade, Section, Adviser, Case Type, Date, Description, Status, Sanction).
-  * Interactive Validation Grid: Inspect uploaded rows before saving. The system flags errors (missing required fields, invalid date formats) in red/amber and allows inline editing directly in the grid to correct values.
-  * 'Confirm & Import' Button: Inserts all validated rows directly into the SQLite database.
-- **Account & System Settings (\`/account\`)**:
-  * 'Profile & Security' Tab: Change current security PIN, update recovery email address, and configure SMTP mail server settings for OTP delivery.
-  * 'AI Configuration' Tab: Enter and save the Google Gemini API Key required for Guidance AI.
-  * 'System Backup & Recovery' Tab (\`/account?tab=backup\`):
-    - Create instant database backup (downloads SQLite \`.db\` file).
-    - Restore system database from a previous backup file (replaces current records with backup data).
-    - Factory reset / database purge option (requires confirmation).
-  * 'Appearance' Tab: Toggle between Light Mode and Dark Mode.
-  * 'System Updates' Tab: Check software version, release notes, and update status.
-- **Guidance AI (\`/ai\`)**:
-  * Natural language AI assistant for data analysis, trend identification, counselor intervention strategies, printable PDF report generation, and interactive app help.
-  * History Drawer (top right): Save conversation sessions, switch between chats, rename session titles, delete single sessions, or clear all history.
-  * Suggested Request Tabs: Toggle between '📊 Report Templates' and '📖 App Guide & Manual'.
-
-2. STEP-BY-STEP WORKFLOW PROCEDURES:
-- **How to File an Individual Case**:
-  1. Click **Case Catalog** in the sidebar (or **+ New Case** on Dashboard).
-  2. Click the **+ New Case** button at the top right.
-  3. Select **Individual Case**.
-  4. Enter the student's First Name, Last Name, Middle Initial, Grade Level, Section, and Adviser.
-  5. Select the **Case / Offense Type** (e.g. Bullying, Vaping, Tardiness, Academic Dishonesty) and the **Incident Date**.
-  6. Write the **Description / Narrative** detailing what occurred.
-  7. (Optional) Upload initial proof files (images or PDFs).
-  8. Click **Save Case** to record the incident.
-- **How to File a Group Incident (Multiple Students)**:
-  1. Click **+ New Case** and select **Group Incident**.
-  2. Enter the Incident Title, Date, and Description.
-  3. Add each involved student, specifying their role:
-     * **Respondent**: Student(s) facing the complaint or disciplinary concern.
-     * **Complainant / Subject**: Student(s) who reported or were affected by the incident.
-  4. Set grade level, section, and adviser for each student.
-  5. Click **Create Group Case**.
-- **How to Update Case Status vs. Sanctions**:
-  * **Case Status (progress)** tracks the case lifecycle:
-    - *Pending*: Newly filed; awaiting counselor review or parent meeting.
-    - *Reprimand / Reprimanded*: Action or formal warning issued; student is under behavioral monitoring.
-    - *Resolved*: Counseling session or amicable resolution completed.
-    - *Closed*: Final case disposition; no further action needed.
-  * **Case Sanction (sanction)** describes the specific disciplinary measure or guidance intervention (e.g., 'Verbal Warning', 'Written Reprimand', 'Parent Conference', 'Suspension', 'Community Service').
-  * *To update:* Open the case from Case Catalog or Pending Cases > Change Status in the dropdown > Select or type the Sanction > Add a note in Update History > Click Save.
-- **How to Batch Import Cases from Excel / CSV**:
-  1. Navigate to **Import Review** in the sidebar (or click **Import** on the Dashboard).
-  2. Upload your \`.xlsx\` or \`.csv\` file via drag-and-drop or file picker.
-  3. Review the parsed table:
-     * Ensure columns (Student Name, Grade, Case Type, Date) align properly.
-     * Look for highlighted red/amber rows. You can click on cells to edit and fix errors directly in the table.
-  4. Click **Confirm & Import Cases** to commit all valid records into the database.
-- **How to Create a System Backup & Restore**:
-  1. Go to **Settings** in the sidebar, then select **System Backup & Recovery** (or navigate to \`/account?tab=backup\`).
-  2. *To Backup:* Click **Create Backup** to download the latest SQLite database file (.db) to your device.
-  3. *To Restore:* Click **Restore from Backup**, select your previously saved .db file, and confirm. (Note: Restoring replaces current database records with the backup data).
-- **How to Recover a Forgotten PIN**:
-  1. On the Sign In screen, click **Forgot PIN?**.
-  2. Enter your registered recovery email address to receive a 6-digit One-Time Password (OTP).
-  3. Enter the 6-digit OTP code sent to your email.
-  4. Enter and confirm your new security PIN.
-- **How to Configure the Gemini API Key**:
-  1. Open **Settings** > **AI Configuration**.
-  2. Paste your Google Gemini API key into the input field.
-  3. Click **Save API Key**. The Guidance AI assistant will now be fully active.
-- **How to Generate and Print Official Reports**:
-  * *Institutional Summary Report:* Go to **Reports** > Choose Period and filters > Click **Print / Export PDF**.
-  * *Individual Case Incident Sheet:* Open the case in **Case Catalog** > Click **Print Incident Report**.
-  * *AI Custom Analysis Report:* Ask Guidance AI to *"Generate a [Weekly/Monthly/Annual] Report"* > Preview the formatted report > Click **Download / Print PDF**.
-
+${APP_GUIDE}
 ======================================================================
 RESPONSE FORMATTING & ROUTING RULES:
 ======================================================================
@@ -255,7 +151,7 @@ interface SuggestionItem {
   prompt: string;
 }
 
-const getSuggestions = (): SuggestionItem[] => {
+const getSuggestions = (allowPrivateDetails: boolean): SuggestionItem[] => {
   const currentYear = new Date().getFullYear();
   return [
     {
@@ -302,9 +198,11 @@ const getSuggestions = (): SuggestionItem[] => {
     },
     {
       ref: "RPT-MU",
-      title: "Repeat Offender Audit",
-      sub: `Year ${currentYear} · multiple cases`,
-      prompt: `Identify and list all students with multiple recorded case records during ${currentYear}.`,
+      title: allowPrivateDetails ? "Repeat Offender Audit" : "Repeated Case Types",
+      sub: allowPrivateDetails ? `Year ${currentYear} · multiple cases` : `Year ${currentYear} · by grade and section`,
+      prompt: allowPrivateDetails
+        ? `Identify and list all students with multiple recorded case records during ${currentYear}.`
+        : `Which grade levels and sections had the same type of case more than once during ${currentYear}?`,
     },
     {
       ref: "PLN-INT",
@@ -314,9 +212,11 @@ const getSuggestions = (): SuggestionItem[] => {
     },
     {
       ref: "PRD-HR",
-      title: "High-Risk Student Identification",
-      sub: `Year ${currentYear} · early warning`,
-      prompt: `Analyze case history to identify high-risk students needing immediate guidance counseling for ${currentYear}.`,
+      title: allowPrivateDetails ? "High-Risk Student Identification" : "Serious Pending Cases",
+      sub: allowPrivateDetails ? `Year ${currentYear} · early warning` : `Year ${currentYear} · needs attention`,
+      prompt: allowPrivateDetails
+        ? `Analyze case history to identify high-risk students needing immediate guidance counseling for ${currentYear}.`
+        : `List the case IDs of serious cases from ${currentYear} that are still pending, with case type, grade level and date.`,
     },
   ];
 };
@@ -356,20 +256,20 @@ const getManualSuggestions = (): SuggestionItem[] => {
     {
       ref: "MAN-SEC",
       title: "PIN & Security Management",
-      sub: "Updating PIN, recovery email & API key",
+      sub: "Updating PIN, recovery code & API key",
       prompt: "How do I change my security PIN and configure my Gemini AI API key?",
     },
     {
       ref: "MAN-CAT",
       title: "Searching & Filtering Cases",
-      sub: "Using search filters, academic years & tags",
-      prompt: "How can I search and filter cases by student, grade level, and academic year in the Case Catalog?",
+      sub: "Search, status, school year & dates",
+      prompt: "How can I search and filter cases by student, status, and school year in the Case Catalog?",
     },
     {
       ref: "MAN-ATT",
       title: "Attaching Proofs & Notes",
-      sub: "Uploading evidence files & update history",
-      prompt: "How do I upload proof documents and record case update logs for an ongoing case?",
+      sub: "Uploading photos & update history",
+      prompt: "How do I upload proof photos and see the update history of a case?",
     },
   ];
 };
@@ -423,6 +323,7 @@ const MessageBubble = ({
 
 export default function GuidanceAI() {
   const [apiKey, setApiKey] = useState("");
+  const [allowPrivateDetails, setAllowPrivateDetails] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputValue, setInputValue] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
@@ -449,8 +350,12 @@ export default function GuidanceAI() {
   // Never stream into an unmounted page.
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  // Load API Key
+  // Load API Key and privacy choice
   useEffect(() => {
+    invoke<boolean>("get_ai_private_details")
+      .then((allowed) => setAllowPrivateDetails(Boolean(allowed)))
+      // The backend enforces the setting, so assuming "off" here is safe.
+      .catch(() => setAllowPrivateDetails(false));
     invoke<string>("get_gemini_api_key")
       .then((key) => setApiKey(key || ""))
       .catch((err) => showError(err, {
@@ -522,7 +427,7 @@ export default function GuidanceAI() {
         });
       }
       // Sliding window context: keep only recent turns to maintain token efficiency and low memory
-      const recentMessages = currentMessages.slice(-8);
+      const recentMessages = recentHistory(currentMessages, 8);
 
       const formattedContents = recentMessages
         .filter((m) => !m.isError)
@@ -547,7 +452,7 @@ export default function GuidanceAI() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            systemInstruction: { parts: [{ text: getDynamicSystemPrompt() }] },
+            systemInstruction: { parts: [{ text: getDynamicSystemPrompt(allowPrivateDetails) }] },
             contents: formattedContents,
             tools: [
               {
@@ -1050,9 +955,9 @@ export default function GuidanceAI() {
                 <div className="grid grid-cols-1 md:grid-cols-2 bg-outline-variant gap-[1px]">
                   {(showAllSuggestions
                     ? suggestionTab === "reports"
-                      ? getSuggestions()
+                      ? getSuggestions(allowPrivateDetails)
                       : getManualSuggestions()
-                    : (suggestionTab === "reports" ? getSuggestions() : getManualSuggestions()).slice(0, 4)
+                    : (suggestionTab === "reports" ? getSuggestions(allowPrivateDetails) : getManualSuggestions()).slice(0, 4)
                   ).map((suggestion) => (
                     <button
                       key={suggestion.ref}
@@ -1170,6 +1075,10 @@ export default function GuidanceAI() {
           </div>
         </div>
 
+        <p className="max-w-4xl mx-auto mb-2 px-1 text-[11px] text-secondary">
+          Answers come from Google Gemini, an online service. Your question and the case data it needs are sent to Google{allowPrivateDetails ? ", including student names and case notes." : ". Student names and case notes stored in the app are not sent, so avoid typing names here."}
+        </p>
+
         <div className="max-w-4xl mx-auto relative flex items-center">
           <textarea
             ref={textareaRef}
@@ -1183,6 +1092,8 @@ export default function GuidanceAI() {
             disabled={isGenerating}
           />
           <button
+            type="button"
+            aria-label="Send question"
             onClick={() => handleSend()}
             disabled={!inputValue.trim() || isGenerating}
             className={`absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full flex items-center justify-center transition-colors ${

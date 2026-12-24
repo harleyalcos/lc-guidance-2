@@ -129,3 +129,21 @@ export function describeGeminiFailure(error: unknown, title = "Guidance AI reque
     details: raw || undefined,
   };
 }
+
+interface HistoryMessage {
+  role: "user" | "model";
+  parts: { text?: string }[];
+  isError?: boolean;
+}
+
+/**
+ * The latest messages to send with a question. Gemini rejects a conversation that starts
+ * with a database result, so the list always begins at a question the counselor typed,
+ * even when that means sending a few more messages than `limit`.
+ */
+export function recentHistory<T extends HistoryMessage>(messages: T[], limit: number): T[] {
+  const usable = messages.filter((message) => !message.isError);
+  let start = Math.max(0, usable.length - limit);
+  while (start > 0 && !(usable[start].role === "user" && usable[start].parts.some((part) => part.text))) start -= 1;
+  return usable.slice(start);
+}

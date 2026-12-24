@@ -1,6 +1,13 @@
-use rusqlite::params;
+use rusqlite::{
+    hooks::{AuthAction, AuthContext, Authorization},
+    params,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use tauri::State;
 
 use crate::db::DbState;
@@ -46,30 +53,52 @@ pub fn get_gemini_api_key(state: State<'_, DbState>) -> Result<String, String> {
     state.require_session()?;
     let connection = state.connection.lock().map_err(db_error)?;
 
-    let key: Option<String> = rusqlite::OptionalExtension::optional(connection.query_row(
-        "SELECT value FROM app_config WHERE key = 'gemini_api_key'",
-        [],
-        |row| row.get(0),
-    ))
-    .map_err(db_error)?;
-
-    Ok(key.unwrap_or_default())
+    Ok(crate::secrets::load(&connection, "gemini_api_key")?.unwrap_or_default())
 }
 
 #[tauri::command]
 pub fn set_gemini_api_key(state: State<'_, DbState>, api_key: String) -> Result<(), String> {
     state.require_session()?;
     let connection = state.connection.lock().map_err(db_error)?;
-    let trimmed_key = api_key.trim();
+    crate::secrets::save(&connection, "gemini_api_key", api_key.trim())
+}
 
-    connection
-        .execute(
-            "INSERT INTO app_config (key, value) VALUES ('gemini_api_key', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![trimmed_key],
-        )
-        .map_err(db_error)?;
+/// Columns that can identify a student or repeat confidential notes. Everything the AI
+/// reads is sent to Google, so these stay on this computer unless the counselor allows them.
+const PRIVATE_COLUMNS: [&str; 10] = [
+    "first_name",
+    "last_name",
+    "middle_initial",
+    "students",
+    "title",
+    "reporting_student",
+    "description",
+    "update_history",
+    "proofs",
+    "adviser",
+];
 
-    Ok(())
+fn private_details_allowed(connection: &rusqlite::Connection) -> Result<bool, String> {
+    Ok(super::get_config(connection, "ai_private_details")?.as_deref() == Some("true"))
+}
+
+/// Whether Guidance AI may read student names and case notes. Off until turned on.
+#[tauri::command]
+pub fn get_ai_private_details(state: State<'_, DbState>) -> Result<bool, String> {
+    state.require_session()?;
+    let connection = state.connection.lock().map_err(db_error)?;
+    private_details_allowed(&connection)
+}
+
+#[tauri::command]
+pub fn set_ai_private_details(state: State<'_, DbState>, allowed: bool) -> Result<(), String> {
+    state.require_session()?;
+    let connection = state.connection.lock().map_err(db_error)?;
+    super::set_config(
+        &connection,
+        "ai_private_details",
+        if allowed { "true" } else { "false" },
+    )
 }
 
 fn strip_sql_string_literals_and_comments(sql: &str) -> Result<String, String> {
@@ -181,7 +210,35 @@ pub fn query_database_for_ai(state: State<'_, DbState>, sql: String) -> Result<V
     }
 
     let connection = state.connection.lock().map_err(db_error)?;
-    let mut stmt = connection.prepare(sql_trimmed).map_err(db_error)?;
+    let private_allowed = private_details_allowed(&connection)?;
+    let refused_private = Arc::new(AtomicBool::new(false));
+    let refused = Arc::clone(&refused_private);
+    // SQLite itself checks every table and column the query reads, however it is written.
+    connection.authorizer(Some(move |context: AuthContext<'_>| match context.action {
+        AuthAction::Select | AuthAction::Recursive | AuthAction::Function { .. } => {
+            Authorization::Allow
+        }
+        AuthAction::Read { table_name: "cases", column_name } => {
+            if private_allowed || !PRIVATE_COLUMNS.contains(&column_name) {
+                Authorization::Allow
+            } else {
+                refused.store(true, Ordering::Relaxed);
+                Authorization::Deny
+            }
+        }
+        AuthAction::Read { table_name: "json_each" | "json_tree", .. } => Authorization::Allow,
+        _ => Authorization::Deny,
+    }));
+    let result = read_rows(&connection, sql_trimmed);
+    connection.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+    if result.is_err() && refused_private.load(Ordering::Relaxed) {
+        return Err("Student names and case notes are not shared with Guidance AI. List only these columns: id, case, progress, sanction, date, date_filed, level, section, school_year, group_id, student_roles. The counselor can allow names and notes in Settings > Guidance AI.".into());
+    }
+    result
+}
+
+fn read_rows(connection: &rusqlite::Connection, sql: &str) -> Result<Vec<Value>, String> {
+    let mut stmt = connection.prepare(sql).map_err(db_error)?;
     if !stmt.readonly() {
         return Err("Query contains forbidden operations.".to_string());
     }

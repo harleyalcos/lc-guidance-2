@@ -2,11 +2,8 @@ use super::{backup, schema};
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 
-pub fn replace_database(
-    active: &mut Connection,
-    source: &Path,
-    safety_dir: &Path,
-) -> Result<(), String> {
+/// Read a backup into memory, upgraded and fully checked, without changing any file.
+pub fn load_checked(source: &Path) -> Result<Connection, String> {
     let incoming = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| format!("Could not read the selected database: {e}"))?;
     let integrity: String = incoming
@@ -45,7 +42,7 @@ pub fn replace_database(
     let version: i64 = incoming
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
-    if version > 1 {
+    if version > schema::SCHEMA_VERSION {
         return Err(
             "This backup requires a newer app version. Update the app before restoring it.".into(),
         );
@@ -85,7 +82,16 @@ pub fn replace_database(
         let hash = crate::commands::require_config(&staging, "app_pin_hash")?;
         crate::auth::verify_secret("", &hash)?;
     }
-    backup::snapshot(active, safety_dir, "safety")?;
+    Ok(staging)
+}
+
+pub fn replace_database(
+    active: &mut Connection,
+    source: &Path,
+    safety_dir: &Path,
+) -> Result<(), String> {
+    let staging = load_checked(source)?;
+    backup::safety_snapshot(active, safety_dir)?;
     backup::copy_database(&staging, active)?;
     active.flush_prepared_statement_cache();
     Ok(())
